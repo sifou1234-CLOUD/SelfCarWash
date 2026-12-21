@@ -106,7 +106,8 @@ static Entity g_lastVehicle{};
 static Entity g_wandObj{};
 static Entity g_trunkVeh{};
 static bool g_trunkOpen = false;
-static Entity g_trunkWasher{};                 // prop_am_ped_pressurewasher_anim_01a placed behind the trunk
+static Entity g_trunkWasher{};                 // prop_am_ped_... placed behind the trunk
+static bool g_carryMachineActive = false;      // whole machine picked up in front of the ped (move/place mode)
 static uint64_t g_trunkWasherModel = 0;
 static const uint64_t kTrunkWasherModelKey = 0x2F30DF7852041464ull;  // prop_am_pressurewasher_electric_01a (64-bit key from OpenSix)
 static bool g_holdingWand = false;
@@ -1636,11 +1637,174 @@ static void SpawnTrunkWasher(Entity ped, Entity veh) {
     SetStatus("Hold A near the washer to pick it up", false);
 }
 
+// Pickup-from-machine animation: while taking the sprayer from the electric machine, play the boat-minigame
+// `player_pickup_front_jason` on the player and the matching `player_pickup_front_washer` on the ground machine,
+// then give the held wand when the clip is done.
+static bool g_pickupWalkActive = false;      // walking to the machine before the pickup animation
+static ULONGLONG g_pickupWalkStart = 0;
+static bool g_pickupAnimActive = false;
+static ULONGLONG g_pickupAnimStart = 0;
+static const char* kPickupPedClip = "player_pickup_front_jason";
+static const char* kPickupWasherClip = "player_pickup_front_washer";
+
+static bool StartPickupAnim(Entity ped) {
+    if (!EntityUsable(ped)) return false;
+    const Hash d = Joaat(kBoatDict);
+    STREAMING::REQUEST_ANIM_DICT((int)d);
+    const ULONGLONG t0 = GetTickCount64();
+    while (GetTickCount64() - t0 < 2000 && STREAMING::HAS_ANIM_DICT_LOADED((int)d) == FALSE) WAIT(25);
+    if (STREAMING::HAS_ANIM_DICT_LOADED((int)d) == FALSE) {
+        logLine("SelfCarWash: pickup anim dict not loaded, giving wand directly");
+        return false;
+    }
+    auto makeBlock = [&](uint32_t clipHash, uint8_t* blk) {
+        std::memset(blk, 0, 0x100);
+        auto put = [&](int at, const void* v, size_t n) { std::memcpy(blk + 8 + at, v, n); };
+        const uint32_t ids[2] = { (uint32_t)d, clipHash };
+        const float one = 1.0f, blend = 0.125f, minusOne = -1.0f;
+        const int32_t forever = -1;
+        const uint64_t flags[3] = { 1ull, 1ull, 0x8000ull };
+        put(0, ids, sizeof(ids));
+        put(12, &one, 4); put(16, &one, 4);
+        put(24, &blend, 4); put(28, &blend, 4);
+        put(32, &forever, 4);
+        put(48, flags, sizeof(flags));
+        put(72, &minusOne, 4);
+    };
+    alignas(16) uint8_t blk[0x100];
+    const uint32_t cPed = (uint32_t)Joaat(kPickupPedClip);
+    makeBlock(cPed, blk);
+    TASK::CLEAR_PED_TASKS(ped, TRUE, FALSE);
+    TASK::PLAY_ENTITY_SCRIPTED_ANIM(ped, reinterpret_cast<Any>(blk));
+    if (EntityUsable(g_trunkWasher)) {
+        alignas(16) uint8_t blkW[0x100];
+        makeBlock((uint32_t)Joaat(kPickupWasherClip), blkW);
+        TASK::PLAY_ENTITY_SCRIPTED_ANIM(g_trunkWasher, reinterpret_cast<Any>(blkW));
+    }
+    g_pickupAnimActive = true;
+    g_pickupAnimStart = GetTickCount64();
+    char l[360];
+    std::snprintf(l, sizeof(l), "SelfCarWash: pickup anim START pedClip=%s(0x%08X) washerClip=%s(0x%08X) dict=%s",
+                  kPickupPedClip, (unsigned)cPed, kPickupWasherClip, (unsigned)Joaat(kPickupWasherClip), kBoatDict);
+    logLine(l);
+    return true;
+}
+
+// Step 2: swap the ground electric machine (which has the sprayer) for prop_am_ped_pressurewasher_anim_01a (same
+// machine without the sprayer) at the exact grab moment, same position/heading, so it looks seamless.
+static const uint64_t kGroundMachineNoGunKey = 0x606ED57264FD767Cull;   // prop_am_ped_pressurewasher_anim_01a
+
+static void SwapGroundMachineNoGun() {
+    if (!EntityUsable(g_trunkWasher)) return;
+    const uint64_t newKey = kGroundMachineNoGunKey;
+    const uint64_t oldKey = g_trunkWasherModel ? g_trunkWasherModel : kTrunkWasherModelKey;
+    const Vector3 pos = ENTITY::GET_ENTITY_COORDS(g_trunkWasher, TRUE);
+    const float hdg = ENTITY::GET_ENTITY_HEADING(g_trunkWasher);
+    vh::invoke<void>(0x9DB903CF05D701C5ull, newKey, (BOOL)TRUE);   // REQUEST_MODEL
+    const ULONGLONG t0 = GetTickCount64();
+    while (GetTickCount64() - t0 < 1500 && vh::invoke<BOOL>(0x622A2E49ED7C4747ull, newKey) == FALSE) WAIT(10);
+    Object nw{};
+    const bool spawned = spawnObject(newKey, pos, &nw) != FALSE && nw.valid() && ENTITY::DOES_ENTITY_EXIST(nw) != FALSE;
+    if (spawned) {
+        ENTITY::SET_ENTITY_HEADING(nw, hdg);
+        ENTITY::SET_ENTITY_COLLISION(nw, TRUE, TRUE, TRUE);
+        ENTITY::SET_ENTITY_DYNAMIC(nw, TRUE);
+        ENTITY::SET_ENTITY_HAS_GRAVITY(nw, TRUE);
+        Object old = g_trunkWasher;
+        g_trunkWasher = nw;
+        g_trunkWasherModel = newKey;
+        Any ptr = reinterpret_cast<Any>(&old);
+        ENTITY::DELETE_ENTITY(ptr);
+        if (oldKey != 0 && oldKey != newKey) vh::invoke<void>(0xD742B065B5269106ull, oldKey);
+        logLine("SelfCarWash: ground machine swapped to prop_am_ped_pressurewasher_anim_01a (without sprayer) at grab moment");
+    } else {
+        vh::invoke<void>(0xD742B065B5269106ull, newKey);
+        logLine("SelfCarWash: ground machine swap FAILED (could not spawn prop_am_ped_pressurewasher_anim_01a), keeping electric machine");
+    }
+}
+
 static void PickupTrunkWasher(Entity ped) {
     if (!EntityUsable(ped) || !EntityUsable(g_trunkWasher)) return;
-    // The whole washer unit stays on the ground where it was taken out; you just take our held wand model in hand.
-    logLine("SelfCarWash: wand taken from the ground washer unit (unit stays on the ground) -> held wand model = WandModel from INI");
-    GiveWandToPed(ped, g_lastVehicle);
+    // Step 1: walk to the machine first. Target = 0.9 m from the machine on the player's side, on the ground.
+    const Vector3 mp = ENTITY::GET_ENTITY_COORDS(g_trunkWasher, TRUE);
+    const Vector3 pp = ENTITY::GET_ENTITY_COORDS(ped, TRUE);
+    float dx = pp.x - mp.x, dy = pp.y - mp.y;
+    const float len = std::sqrt(dx * dx + dy * dy);
+    if (len > 0.01f) { dx /= len; dy /= len; } else { dx = 1.0f; dy = 0.0f; }
+    const Vector3 target = MakeVec(mp.x + dx * 0.9f, mp.y + dy * 0.9f, mp.z);
+    TASK::TASK_GO_TO_COORD_ANY_MEANS(ped, target, 1.0f, Entity{}, FALSE, 0, 0.0f);
+    g_pickupWalkActive = true;
+    g_pickupWalkStart = GetTickCount64();
+    char l[300];
+    std::snprintf(l, sizeof(l), "SelfCarWash: pickup walk to machine target=(%.2f, %.2f, %.2f) dist=%.2f m", target.x, target.y, target.z, len);
+    logLine(l);
+}
+
+// Carry & place the whole ground machine in front of the character (keyboard G / controller D-pad Down).
+static void CarryStartMachine(Entity ped) {
+    if (!EntityUsable(ped) || !EntityUsable(g_trunkWasher)) return;
+    ENTITY::SET_ENTITY_COLLISION(g_trunkWasher, FALSE, FALSE, FALSE);
+    ENTITY::SET_ENTITY_DYNAMIC(g_trunkWasher, FALSE);
+    ENTITY::SET_ENTITY_HAS_GRAVITY(g_trunkWasher, FALSE);
+    // attach to the ped root: in front of him (y +0.55), a bit above the ground (z +0.35)
+    const Vector3 off = MakeVec(0.0f, 0.55f, 0.35f);
+    const Vector3 rot = MakeVec(0.0f, 0.0f, 0.0f);
+    ENTITY::ATTACH_ENTITY_TO_ENTITY(g_trunkWasher, ped, 0, off, rot, FALSE, FALSE, FALSE, TRUE, 0);
+    g_carryMachineActive = true;
+    logLine("SelfCarWash: machine picked up to move (attached in front of the ped) - press G / D-pad Down again to place");
+    showNotification("SelfCarWash: Carrying the machine - press G / D-pad Down to place it");
+    SetStatus("Carrying machine: G / D-pad Down = place", false);
+}
+
+static void PlaceCarriedMachine(Entity ped) {
+    if (!EntityUsable(ped) || !EntityUsable(g_trunkWasher)) { g_carryMachineActive = false; return; }
+    const Vector3 pp = ENTITY::GET_ENTITY_COORDS(ped, TRUE);
+    const Vector3 fwd = ENTITY::GET_ENTITY_FORWARD_VECTOR(ped);
+    Vector3 f = FiniteVec(fwd) ? fwd : MakeVec(0.0f, 1.0f, 0.0f);
+    const float fl = std::sqrt(f.x * f.x + f.y * f.y);
+    if (fl > 0.001f) { f.x /= fl; f.y /= fl; f.z = 0.0f; } else { f = MakeVec(0.0f, 1.0f, 0.0f); }
+    const float tx = pp.x + f.x * 0.9f, ty = pp.y + f.y * 0.9f;
+    float groundZ = pp.z - 0.45f;
+    {
+        float gz = 0.0f; Vector3 gn = MakeVec(0.0f, 0.0f, 0.0f);
+        if (vh::invoke<BOOL>(0x9CE61954D5D63565ull, MakeVec(tx, ty, pp.z + 2.0f), (Any)&gz, (Any)&gn) != FALSE && std::isfinite(gz) && std::fabs(gz - pp.z) < 5.0f)
+            groundZ = gz + 0.02f;
+    }
+    ENTITY::DETACH_ENTITY(g_trunkWasher, TRUE, TRUE);
+    ENTITY::SET_ENTITY_COORDS(g_trunkWasher, MakeVec(tx, ty, groundZ), FALSE, FALSE, FALSE, TRUE, 0.0f);
+    ENTITY::SET_ENTITY_HEADING(g_trunkWasher, ENTITY::GET_ENTITY_HEADING(ped));
+    ENTITY::SET_ENTITY_COLLISION(g_trunkWasher, TRUE, TRUE, TRUE);
+    ENTITY::SET_ENTITY_DYNAMIC(g_trunkWasher, TRUE);
+    ENTITY::SET_ENTITY_HAS_GRAVITY(g_trunkWasher, TRUE);
+    g_carryMachineActive = false;
+    char l[240];
+    std::snprintf(l, sizeof(l), "SelfCarWash: machine placed at (%.2f, %.2f, %.2f)", tx, ty, groundZ);
+    logLine(l);
+    showNotification("SelfCarWash: Machine placed");
+    SetStatus("Machine placed - hold A near it to take the pressure washer", false);
+}
+
+// Simple screen-space cable/hose between the ground machine and the held wand (overlay line with a little sag).
+static void DrawCableOverlay(Entity machine, Entity wand) {
+    if (!EntityUsable(machine) || !EntityUsable(wand)) return;
+    const Vector3 a = ENTITY::GET_ENTITY_COORDS(machine, TRUE);
+    const Vector3 b = ENTITY::GET_ENTITY_COORDS(wand, TRUE);
+    const Vector3 p0 = MakeVec(a.x, a.y, a.z + 0.55f);   // top of the machine where the hose comes out
+    const Vector3 p1 = MakeVec(b.x, b.y, b.z);
+    float prevX = 0.0f, prevY = 0.0f;
+    bool havePrev = false;
+    const int N = 14;
+    for (int i = 0; i <= N; ++i) {
+        const float t = (float)i / (float)N;
+        float x = p0.x + (p1.x - p0.x) * t;
+        float y = p0.y + (p1.y - p0.y) * t;
+        float z = p0.z + (p1.z - p0.z) * t - 0.35f * std::sin(3.14159265f * t) * (1.0f - 0.4f * t);
+        float sx = 0.0f, sy = 0.0f;
+        if (vh::invoke<BOOL>(0x3374F13934AF2850ull, MakeVec(x, y, z), (Any)&sx, (Any)&sy) == FALSE) { havePrev = false; continue; }
+        if (!(sx >= -0.1f && sx <= 1.1f && sy >= -0.1f && sy <= 1.1f)) { havePrev = false; continue; }
+        if (havePrev) drawLine(prevX, prevY, sx, sy, 0.0045f, 0x0E1216FFu);
+        prevX = sx; prevY = sy; havePrev = true;
+    }
 }
 
 // ---------------------------------------------------------------- HUD drawing
@@ -2209,10 +2373,11 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
             if (g_aimPitchOffset > 45.0f) g_aimPitchOffset = 45.0f;
             if (g_aimPitchOffset < -45.0f) g_aimPitchOffset = -45.0f;
         }
-        // 14:22:37 mode: left/right turns the body with the camera yaw (the smooth left/right aim).
+        // Weapon-aim style: while LT / RMB is held the character turns to face the camera yaw every frame, so the
+        // camera always stays behind the character (over-the-shoulder aim view) and the centre crosshair is the aim.
         if (EntityUsable(ped)) {
             const Vector3 crH = CAM::GET_GAMEPLAY_CAM_ROT(2);
-            if (FiniteVec(crH)) ENTITY::SET_ENTITY_HEADING(ped, crH.z);  // heading is radians on this build
+            if (FiniteVec(crH)) ENTITY::SET_ENTITY_HEADING(ped, crH.z);
         }
         if (g_simAimingActive) {
             // Game aiming state owns the arm pose: no IK, no manual wand tilt (the wand stays in the right hand bone).
@@ -2226,8 +2391,9 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
     }
     LogAimSample(ped, pad, havePad, ltAim, spraying, now);
 
-    // ---- boat-cleaning minigame aim pose auto-switch (14:22:37 mode) --------------------------------------------
-    // While LT is held (or spraying) the pose clip is selected by camera pitch: up / down / idle. No manual wand tilt.
+    // ---- incremental aim-movement combining (step 2 of 12) -------------------------------------------------------
+    // Step 1: aim_idle_jason. Step 2 (relax_idle_jason) removed per request; now adding aim_up_0_jason:
+    // camera pitch above +15 deg -> aim_up_0_jason, otherwise aim_idle_jason. More clips added one by one.
     if (g_cfg.useHoldAnim && !g_simAimingActive) {
         if (ltAim || spraying) {
             g_holdAnimPreview = false;
@@ -2238,12 +2404,34 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
                 float dy = crA.z - ENTITY::GET_ENTITY_HEADING(ped);
                 while (dy > 3.14159265f) dy -= 6.2831853f;
                 while (dy < -3.14159265f) dy += 6.2831853f;
-                yawDeg = dy * 57.2957795f;   // camera aim yaw relative to the body (positive = right)
+                yawDeg = dy * 57.2957795f;   // camera aim yaw relative to the body
             }
-            // 14:22:37 mode: pitch above +15 -> up, below -15 -> down, otherwise idle (level aim).
+            // Combined horizontal + vertical selection. Left/right no longer overrides up/down: when the camera is
+            // also turned left/right the 45-degree diagonal clips are used (up_left/up_right/down_left/down_right).
+            // Camera stays behind the character, so left/right relative yaw is ~0; use the right-stick X input as the
+            // diagonal hint instead: aiming up while pushing the stick left selects aim_up_left_45_jason.
+            int stickX = havePad ? (int)pad.thumbRX : 0;
+            // Vertical levels using the idle-aim in-between poses: up (aim_up_0) -> aim_idle_up_0 -> aim_idle ->
+            // aim_idle_down_0 -> down (aim_down_0). Diagonal stick/yaw uses the matching 45-degree / 90 clips.
+            // Smooth the camera pitch so quick stick movements do not slam through the vertical levels, and widen
+            // the bands: idle +/-24, idle_up/idle_down 24..44, up/down beyond 44.
+            static float smoothPitch = 0.0f;
+            static bool smoothInit = false;
+            if (!smoothInit) { smoothPitch = pitchDeg; smoothInit = true; }
+            smoothPitch += (pitchDeg - smoothPitch) * 0.12f;
+            int vlevel = 0;
+            if (smoothPitch > 44.0f) vlevel = 2;
+            else if (smoothPitch > 24.0f) vlevel = 1;
+            else if (smoothPitch < -44.0f) vlevel = -2;
+            else if (smoothPitch < -24.0f) vlevel = -1;
+            const int hdir = (yawDeg > 25.0f || stickX > 9000) ? 1 : ((yawDeg < -25.0f || stickX < -9000) ? -1 : 0);
             const char* clip = "aim_idle_jason";
-            if (pitchDeg > 15.0f) clip = "aim_up_0_jason";
-            else if (pitchDeg < -15.0f) clip = "aim_down_0_jason";
+            if (vlevel == 2) clip = (hdir < 0) ? "aim_up_left_45_jason" : ((hdir > 0) ? "aim_up_right_45_jason" : "aim_up_0_jason");
+            else if (vlevel == 1) clip = (hdir < 0) ? "aim_idle_up_left_45_jason" : ((hdir > 0) ? "aim_idle_up_right_45_jason" : "aim_idle_up_0_jason");
+            else if (vlevel == -1) clip = (hdir < 0) ? "aim_idle_down_left_45_jason" : ((hdir > 0) ? "aim_idle_down_right_45_jason" : "aim_idle_down_0_jason");
+            else if (vlevel == -2) clip = (hdir < 0) ? "aim_down_left_45_jason" : ((hdir > 0) ? "aim_down_right_45_jason" : "aim_down_0_jason");
+            else if (hdir < 0) clip = "aim_left_90_jason";
+            else if (hdir > 0) clip = "aim_right_90_jason";
             if (!g_holdAnimActive || g_cfg.holdAnimClip != clip || g_cfg.holdAnimDict != kBoatDict) {
                 if (g_holdAnimActive) StopHoldAnim();
                 g_cfg.holdAnimDict = kBoatDict;
@@ -2294,6 +2482,7 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
         if (g_ptfxHandle != 0) StopSprayPtfx();
     }
 
+    if (g_holdingWand && EntityUsable(g_trunkWasher)) DrawCableOverlay(g_trunkWasher, g_wandObj);
     const float cleanliness = 100.0f - g_dirtLevel;
     DrawCleanlinessHud(cleanliness, spraying, g_dirtLevel <= 0.05f);
     if (ltAim) {
@@ -2384,6 +2573,76 @@ static void ScriptMain() {
             UpdateHoldingWand(ped, pad, havePad, focus, inVehicle, now);
             DrawStatus();
             DrawPtfxBanner();
+            WAIT(0);
+            continue;
+        }
+
+        // Carry & place the whole machine: press G (keyboard) or D-pad Down (controller) near the ground machine while
+        // not holding the wand. While carrying it is attached in front of the ped; press again to place it ahead.
+        if (false && !g_holdingWand && EntityUsable(g_trunkWasher) && EntityUsable(ped)) {  // carry/place feature removed per request
+            static bool prevCarryKey = false;
+            const bool carryKey = (focus && KeyDown('G')) || (havePad && (pad.buttons & XINPUT_GAMEPAD_DPAD_DOWN) != 0);
+            if (carryKey && !prevCarryKey) {
+                if (g_carryMachineActive) {
+                    PlaceCarriedMachine(ped);
+                } else {
+                    const Vector3 mp2 = ENTITY::GET_ENTITY_COORDS(g_trunkWasher, TRUE);
+                    const Vector3 pp2 = ENTITY::GET_ENTITY_COORDS(ped, TRUE);
+                    if (Dist3D(mp2, pp2) <= 3.0f) CarryStartMachine(ped);
+                }
+            }
+            prevCarryKey = carryKey;
+            if (g_carryMachineActive) {
+                DrawStatus();
+                DrawCleanlinessHud(100.0f - g_dirtLevel, false, g_dirtLevel <= 0.05f);
+                WAIT(0);
+                continue;
+            }
+        }
+        // Walking to the machine: once close enough (or after 6 s timeout), start the pickup animation there.
+        if (g_pickupWalkActive) {
+            bool nearEnough = false;
+            if (EntityUsable(ped) && EntityUsable(g_trunkWasher)) {
+                const Vector3 mp = ENTITY::GET_ENTITY_COORDS(g_trunkWasher, TRUE);
+                const Vector3 pp = ENTITY::GET_ENTITY_COORDS(ped, TRUE);
+                nearEnough = Dist3D(mp, pp) < 1.35f;
+            }
+            if (nearEnough || now - g_pickupWalkStart > 6000) {
+                g_pickupWalkActive = false;
+                TASK::CLEAR_PED_TASKS(ped, TRUE, FALSE);
+                logLine(nearEnough ? "SelfCarWash: reached the machine -> pickup anim" : "SelfCarWash: walk to machine timed out -> pickup anim");
+                if (!StartPickupAnim(ped)) GiveWandToPed(ped, g_lastVehicle);
+            }
+            WAIT(0);
+            continue;
+        }
+
+        // Pickup-from-machine animation in progress: follow the clip's own progress (GET_ENTITY_ANIM_CURRENT_TIME)
+        // and give the wand right as the pickup clip reaches its end (instead of a blind fixed timer).
+        if (g_pickupAnimActive) {
+            static ULONGLONG lastLog = 0;
+            static float lastT = 0.0f;
+            const Hash d = Joaat(kBoatDict);
+            const float ct = EntityUsable(ped) ? ENTITY::GET_ENTITY_ANIM_CURRENT_TIME(ped, (int)d, (int)Joaat(kPickupPedClip)) : 0.0f;
+            // GET_ENTITY_ANIM_CURRENT_TIME returned 0 on this build, so use a short fixed grab moment (1.0 s) instead.
+            const bool reachEnd = (now - g_pickupAnimStart >= 1000);
+            if (now - lastLog > 200) {
+                lastLog = now;
+                char tl[180];
+                std::snprintf(tl, sizeof(tl), "SelfCarWash: pickup anim t=%.3f elapsed=%llums", ct, (unsigned long long)(now - g_pickupAnimStart));
+                logLine(tl);
+            }
+            lastT = ct;
+            if (reachEnd) {
+                TASK::STOP_ANIM_TASK(ped, (int)d, (int)Joaat(kPickupPedClip), 1.0f);
+                if (EntityUsable(g_trunkWasher)) TASK::STOP_ANIM_TASK(g_trunkWasher, (int)d, (int)Joaat(kPickupWasherClip), 1.0f);
+                g_pickupAnimActive = false;
+                char dl[180];
+                std::snprintf(dl, sizeof(dl), "SelfCarWash: pickup anim done (t=%.3f, elapsed=%llums) -> giving held wand", ct, (unsigned long long)(now - g_pickupAnimStart));
+                logLine(dl);
+                SwapGroundMachineNoGun();   // replace machine with the no-sprayer model at the same grab frame
+                GiveWandToPed(ped, g_lastVehicle);
+            }
             WAIT(0);
             continue;
         }
