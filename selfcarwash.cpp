@@ -1666,7 +1666,7 @@ static void DrawRingArc(float cx, float cy, float rY, float t0, float t1, float 
     drawLine(px, py, x, y, thicknessY, col);
 }
 
-static void DrawVIHoldPrompt(const char* label, float progress, bool pulse) {
+static void DrawVIHoldPrompt(const char* label, float progress, bool pulse, char badge = 'A') {
     if (progress < 0.0f) progress = 0.0f;
     if (progress > 1.0f) progress = 1.0f;
     const float cy = 0.885f;                      // bottom-right, above the HUD location text
@@ -1693,7 +1693,8 @@ static void DrawVIHoldPrompt(const char* label, float progress, bool pulse) {
     DrawFilledCircle(bx, cy, badgeR, 0x070A0FE0u);
     DrawRingArc(bx, cy, badgeR * 1.32f, 0.0f, 6.2831853f, 0.0025f, 0xFFFFFF26u);   // faint track
     if (progress > 0.001f) DrawRingArc(bx, cy, badgeR * 1.32f, -1.5707963f, -1.5707963f + 6.2831853f * progress, 0.0032f, 0xFFFFFFFFu);
-    drawText("A", bx, cy - 0.014f, 0.030f, 0xFFFFFFFFu, 1);
+    const char badgeTxt[2] = { badge, 0 };
+    drawText(badgeTxt, bx, cy - 0.014f, 0.030f, 0xFFFFFFFFu, 1);
 
     // label
     drawText(label, x0 + padX + badgeRX * 2.0f + gap, cy - 0.011f, textSize, 0xFFFFFFFFu, 0);
@@ -2338,8 +2339,10 @@ static void ScriptMain() {
         VhPad pad{};
         const bool havePad = getPadState(&pad) != FALSE;
         const bool padAReal = havePad && (pad.buttons & XINPUT_GAMEPAD_A) != 0;
+        const bool keyHoldE = focus && KeyDown('E');            // keyboard equivalent of holding A for the prompts
+        const bool holdKeyDown = padAReal || keyHoldE;
         const bool stickCentered = havePad && std::abs((int)pad.thumbLX) <= 14745 && std::abs((int)pad.thumbLY) <= 14745;
-        if (!padAReal) g_waitARelease = false;
+        if (!holdKeyDown) g_waitARelease = false;
 
         // F2 live debug: cycle the water PTFX asset/effect candidates and show the active one on screen.
         {
@@ -2440,7 +2443,7 @@ static void ScriptMain() {
                 PAD::DISABLE_CONTROL_ACTION(0, 201, TRUE);   // INPUT_FRONTEND_ACCEPT
                 PAD::DISABLE_CONTROL_ACTION(0, 22, TRUE);    // INPUT_JUMP
                 PAD::DISABLE_CONTROL_ACTION(0, 21, TRUE);    // INPUT_SPRINT
-                if (padAReal) {
+                if (holdKeyDown) {
                     viHoldProgress += ft / 0.65f;
                     if (viHoldProgress >= 1.0f) {
                         viHoldProgress = 0.0f;
@@ -2461,7 +2464,7 @@ static void ScriptMain() {
                 viHoldProgress = 0.0f;
             }
             if (promptVisible && !g_holdingWand) {
-                DrawVIHoldPrompt(promptText, progress, now < g_promptPulseUntil);
+                DrawVIHoldPrompt(promptText, progress, now < g_promptPulseUntil, padAReal ? 'A' : 'E');
             }
         }
         DrawStatus();

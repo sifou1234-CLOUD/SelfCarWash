@@ -26,6 +26,20 @@ A work-in-progress **ViceHook (.asi) mod** for GTA VI that lets you buy a Portab
    - Modern top-right "VEHICLE CLEANLINESS" card with big percentage, status pill, progress bar.
    - Bottom-right GTA VI-style **Hold A** pill prompt with circular radial progress ring.
 
+## Controls
+
+Controller:
+- Hold **A** — buy at a shop / take the washer unit out of the trunk / pick up the washer.
+- Hold **LT** aim, move right stick to aim, hold **RT** to spray.
+- **Y** put the washer away.
+
+Keyboard & mouse:
+- Hold **E** — buy at a shop / take the washer unit out of the trunk / pick up the washer (same 0.65 s radial prompt; badge shows E instead of A).
+- Hold **Right Mouse Button** to aim, move the **mouse** to aim up/down/left/right (pose switches with camera pitch, body turns with yaw).
+- Hold **Left Mouse Button** to spray.
+- **Y** put the washer away.
+- **Insert** reload plugins; **F2** cycle hold-anim candidates; **Numpad** tunes water effect, **ALT+Numpad** tunes the wand, **Enter** saves to the INI.
+
 ## Installation
 
 1. Install **ViceHook 0.13.0** for GTA VI (VODKA).
