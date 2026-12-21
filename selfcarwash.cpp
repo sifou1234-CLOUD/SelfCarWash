@@ -108,7 +108,7 @@ static Entity g_trunkVeh{};
 static bool g_trunkOpen = false;
 static Entity g_trunkWasher{};                 // prop_am_ped_pressurewasher_anim_01a placed behind the trunk
 static uint64_t g_trunkWasherModel = 0;
-static const uint64_t kTrunkWasherModelKey = 0x606ED57264FD767Cull;  // prop_am_ped_pressurewasher_anim_01a
+static const uint64_t kTrunkWasherModelKey = 0x2F30DF7852041464ull;  // prop_am_pressurewasher_electric_01a (64-bit key from OpenSix)
 static bool g_holdingWand = false;
 static float g_dirtLevel = 100.0f;  // tracked vehicle dirt level 100 (dirty) -> 0 (clean)
 static bool g_spotlessAnnounced = false;
@@ -1584,7 +1584,7 @@ static void GiveWandToPed(Entity ped, Entity trunkVeh) {
     SetStatus("Hold LT / RMB: Aim     RT / LMB: Spray     Y / Triangle: Put away", false);
 }
 
-// ---- two-step trunk flow: (1) hold A -> washer unit prop comes out behind the trunk, (2) hold A -> pick it up ----
+// ---- two-step trunk flow: (1) hold A -> washer machine prop (prop_am_pressurewasher_electric_01a) comes out behind the trunk, (2) hold A -> pick it up ----
 
 static void SpawnTrunkWasher(Entity ped, Entity veh) {
     if (!EntityUsable(ped) || !EntityUsable(veh)) return;
@@ -1605,11 +1605,20 @@ static void SpawnTrunkWasher(Entity ped, Entity veh) {
     const Vector3 vpos = ENTITY::GET_ENTITY_COORDS(veh, TRUE);
     Vector3 fwd = ENTITY::GET_ENTITY_FORWARD_VECTOR(veh);
     if (!FiniteVec(fwd) || (fwd.x == 0.0f && fwd.y == 0.0f && fwd.z == 0.0f)) fwd = MakeVec(0.0f, 1.0f, 0.0f);
-    const Vector3 pos = MakeVec(vpos.x - fwd.x * 3.4f, vpos.y - fwd.y * 3.4f, vpos.z - 0.45f);   // well behind the rear bumper, lowered onto the ground
+    // Ground height under the spot behind the car (raycast native), so the unit sits on the ground for any car size
+    // instead of floating for taller vehicles. Fallback: vehicle z - 0.45.
+    const float tx = vpos.x - fwd.x * 3.4f, ty = vpos.y - fwd.y * 3.4f;
+    float groundZ = vpos.z - 0.45f;
+    {
+        float gz = 0.0f; Vector3 gn = MakeVec(0.0f, 0.0f, 0.0f);
+        if (vh::invoke<BOOL>(0x9CE61954D5D63565ull, MakeVec(tx, ty, vpos.z + 2.0f), (Any)&gz, (Any)&gn) != FALSE && std::isfinite(gz) && std::fabs(gz - vpos.z) < 5.0f)
+            groundZ = gz + 0.02f;
+    }
+    const Vector3 pos = MakeVec(tx, ty, groundZ);   // well behind the rear bumper, on the actual ground
     Object obj{};
     const bool spawned = spawnObject(key, pos, &obj) != FALSE && obj.valid() && ENTITY::DOES_ENTITY_EXIST(obj) != FALSE;
     char l[360];
-    std::snprintf(l, sizeof(l), "SelfCarWash: trunk washer spawn model=prop_am_ped_pressurewasher_anim_01a (0x%016llX) spawned=%d pos=(%.2f, %.2f, %.2f)",
+    std::snprintf(l, sizeof(l), "SelfCarWash: trunk washer spawn model=prop_am_pressurewasher_electric_01a (0x%016llX) spawned=%d pos=(%.2f, %.2f, %.2f)",
                   (unsigned long long)key, spawned ? 1 : 0, pos.x, pos.y, pos.z);
     logLine(l);
     if (!spawned) {

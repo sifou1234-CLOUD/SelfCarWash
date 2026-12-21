@@ -15,7 +15,7 @@ A work-in-progress **ViceHook (.asi) mod** for GTA VI that lets you buy a Portab
    - The purchase is saved in `SelfCarWash.ini` (`HasPressureWasher=1`) so you keep it across restarts.
 2. **Go to your car to get the washer**
    - Drive/use any car, get out, and go to it (trunk area, within ~3.5 m). The prompt **Hold A — Take Out Pressure Washer** appears.
-   - Hold A: the trunk opens and the washer unit model `prop_am_ped_pressurewasher_anim_01a` is taken out and placed on the ground behind the car.
+   - Hold A: the trunk opens and the washer machine model `prop_am_pressurewasher_electric_01a` is taken out and placed on the ground behind the car (ground height raycast).
 3. **Pick it up**
    - Near the unit on the ground (~3 m) the prompt **Hold A — Use Pressure Washer** appears. Hold A: you take our handheld wand model (`prop_am_ped_pressurewasher_wand_anim_01a`) in hand; the big unit stays on the ground.
 4. **Aim & spray**
@@ -90,7 +90,7 @@ Made possible by / built with:
 - **GTA VI game data** (extracted/inspected via OpenSix):
   - Animation dictionary `scripted@contact_missions@com_kbos_plndate@ig3_cleaning_boat_minigame` (Jason + washer pressure-washer aim pose clips such as `aim_idle_jason`, `aim_up_0_jason`, `aim_down_0_jason`, `aim_left_90_jason`, `aim_right_90_jason`, diagonals, etc.).
   - Ambient clip dictionaries `ambient@scenarios@prop@pressurewasher@wall@male_a@average@*`.
-  - Prop models `prop_am_ped_pressurewasher_anim_01a` (trunk unit) and `prop_am_ped_pressurewasher_wand_anim_01a` (held wand).
+  - Prop models `prop_am_pressurewasher_electric_01a` (trunk ground unit) and `prop_am_ped_pressurewasher_wand_anim_01a` (held wand).
   - Native IDs / signatures from the ViceHook `natives-1794606036.json` data and NativeDB-style lists.
 - **ViceTracer** (custom in-house tracer plugin) and mission trace captures used to learn the mission's anim scene / scripted anim / PTFX calls.
 - Huge thanks to the GTA VI modding community and the ViceHook authors.
