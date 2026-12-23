@@ -121,7 +121,7 @@ struct Config {
     float aimBlendSec = 0.40f;          // cross-fade time (seconds) when switching aim pose clips
     int aimSwitchCooldownMs = 200;      // minimum time between pose clip switches so blends are not cut off
     int aimPoseManual = 1;              // 1 = pose is fixed and chosen with D-pad/arrow keys while aiming; 0 = auto from target elevation
-    int aimGunMode = 1;                 // 1 = real game weapon-aim pose drives the arms continuously (no scripted pose clips); 0 = clip poses
+    int aimGunMode = 0;                 // 0 = our clip hold/animation (default); 1 = real game weapon-aim pose drives the arms (no clip poses)
     uint32_t aimWeaponHash = 0;         // gun-aim weapon: 0 = keep the player's own equipped weapon (hidden), nonzero = force this hash
 };
 static Config g_cfg;
@@ -396,8 +396,8 @@ static void EnsureIniTemplate() {
         "; AimElevHysteresisDeg = extra elevation (deg) beyond a band boundary before stepping to the next level (default 2).\r\n"
         "; AimBlendSec = cross-fade time (seconds) when the pose switches to another clip (default 0.40).\r\n"
         "; AimSwitchCooldownMs = minimum milliseconds between pose clip switches so a blend is never cut off (default 200).\r\n"
-        "; AimGunMode = 1 (default): real gun-aim mechanism - the equipped weapon is hidden and the game's own weapon\r\n"
-        ";   aim pose drives the arms continuously with the camera (the wand follows the right hand). 0 = old clip poses.\r\n"
+        "; AimGunMode = 0 (default): our pressure-washer clip hold/animation (pose clips + manual pose controls).\r\n"
+        ";   1 = experimental real gun-aim mode: game weapon-aim pose drives the arms continuously (no clip poses).\r\n"
         "; AimWeaponHash = 0: use the player's currently equipped weapon (hidden) for the aim pose; or a weapon hash.\r\n"
         "; AimPoseManual = 1: the aim pose stays fixed where you put it; while aiming (LT/RMB) press B / X (or Arrow\r\n"
         ";   Up/Down, PageUp/PageDown) to step the vertical pose down/down-idle/middle/up-idle/up and LB / RB (or\r\n"
@@ -467,7 +467,7 @@ static void EnsureIniTemplate() {
         "AimBlendSec=0.40\r\n"
         "AimSwitchCooldownMs=200\r\n"
         "AimPoseManual=1\r\n"
-        "AimGunMode=1\r\n"
+        "AimGunMode=0\r\n"
         "AimWeaponHash=0\r\n"
         "AimClipIdle=aim_idle_jason\r\n"
         "AimClipIdleUp=aim_idle_up_0_jason\r\n"
@@ -609,7 +609,7 @@ static void LoadConfig() {
     g_cfg.aimBlendSec = ReadIniFloat(L"AimBlendSec", 0.40f, 0.05f, 2.0f);
     g_cfg.aimSwitchCooldownMs = ReadIniInt(L"AimSwitchCooldownMs", 200, 0, 2000);
     g_cfg.aimPoseManual = ReadIniInt(L"AimPoseManual", 1, 0, 1);
-    g_cfg.aimGunMode = ReadIniInt(L"AimGunMode", 1, 0, 1);
+    g_cfg.aimGunMode = ReadIniInt(L"AimGunMode", 0, 0, 1);
     g_cfg.aimWeaponHash = ReadIniU32(L"AimWeaponHash", 0);
     g_cfg.wandOffX = ReadIniFloat(L"WandOffsetX", 0.120f, -2.0f, 2.0f);
     g_cfg.wandOffY = ReadIniFloat(L"WandOffsetY", 0.000f, -2.0f, 2.0f);
