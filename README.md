@@ -1,104 +1,88 @@
 # SelfCarWash — Portable Pressure Washer for GTA VI (VODKA / ViceHook)
 
-A work-in-progress **ViceHook (.asi) mod** for GTA VI that lets you buy a Portable Pressure Washer at a normal shop, keep it in your car's trunk, and manually wash your own car anywhere.
+A **ViceHook (.asi) mod** for GTA VI that lets you buy a Portable Pressure Washer at a normal shop, keep it in your car's trunk, and manually wash your own car anywhere.
 
-> **Status: NOT a perfect mod yet — work in progress / experimental.**
-> The core loop works (buy → take out of trunk → pick up → aim → spray → 30 s wash → put away), but some things are still rough or unfinished. See [Known issues / WIP](#known-issues--wip) below. Use at your own risk, keep backups of your saves.
+> **Status: WIP (`v1.2`).** Core loop works: buy → take out of the trunk → pick up the wand → aim → spray → 4-section clean → put away.
 
 ---
 
 ## What it does
 
-1. **Buy the Portable Pressure Washer at ANY normal shop ($1,000)**
-   - Walk on foot to any convenience store / 24-7 / liquor / hardware counter (counter, till, cashier or shop prop) and **hold A** for 0.65 s when the bottom-right **Hold A — Buy Portable Pressure Washer** prompt appears.
-   - Price is **$1,000**. If your wallet cash is too low it says `Insufficient funds ($1,000 required).`
-   - The purchase is saved in `SelfCarWash.ini` (`HasPressureWasher=1`) so you keep it across restarts.
-2. **Go to your car to get the washer**
-   - Drive/use any car, get out, and go to it (trunk area, within ~3.5 m). The prompt **Hold A — Take Out Pressure Washer** appears.
-   - Hold A: the trunk opens and the washer machine model `prop_am_pressurewasher_electric_01a` is taken out and placed on the ground behind the car (ground height raycast).
-3. **Pick it up**
-   - Near the unit on the ground (~3 m) the prompt **Hold A — Use Pressure Washer** appears. Hold A: you take our handheld wand model (`prop_am_ped_pressurewasher_wand_anim_01a`) in hand; the big unit stays on the ground.
-4. **Aim & spray**
-   - **LT** (hold) = aim. Move the **right stick**: the body turns left/right with the camera yaw, and the aim pose switches by camera pitch between `aim_idle_jason`, `aim_up_0_jason`, `aim_down_0_jason` from the boat-cleaning minigame animation set.
-   - **RT** (hold) = spray water (the game's `scr_act_power_washer` effect) and clean the car. Cleaning takes about **30 seconds** of spraying (`DirtPerSecond=3.3`); the HUD shows progress and SPOTLESS at 100%.
-   - **Y / Triangle** = put the washer away (both the held wand and the ground unit are removed/put back).
+1. **Buy the Portable Pressure Washer at any normal shop ($1,000)**
+   - Walk on foot to a convenience store / 24-7 / liquor / hardware counter prop (`store_props.inc`) and **hold A** (keyboard **E**) when the native-style **Hold A — Buy Portable Pressure Washer** prompt appears.
+   - Insufficient cash shows `Insufficient funds ($1,000 required)`.
+   - Ownership is saved in `SelfCarWash.ini` (`HasPressureWasher=1`) permanently across restarts.
+2. **Take the washer unit out of your car's trunk**
+   - Works on **your own / registered vehicles only** (`RequireOwnedVehicle=1` by default). Stolen / unowned cars are refused (`IS_VEHICLE_STOLEN` + `_GET_IS_VEHICLE_PARKED_AND_UNCLAIMED` check, with a message and log line).
+   - Stand on foot within 3.5 m of your last driven owned vehicle (not in combat / aiming) and **hold A / E**: trunk opens (door 5), the electric machine `prop_am_pressurewasher_electric_01a` is placed on the ground behind the car (ground-height raycast).
+3. **Pick up the pressure washer**
+   - Near the machine on the ground (~3 m) the prompt **Hold A — Use Pressure Washer** appears. Hold A/E: the character walks to the machine, plays the boat-minigame pickup animation, the ground machine swaps to `prop_am_ped_pressurewasher_anim_01a` (no sprayer) and the wand `prop_am_ped_pressurewasher_wand_anim_01a` is placed in hand.
+4. **Aim & spray (4-section cleaning)**
+   - **LT / Right Mouse = aim**, **RT / Left Mouse = spray**, **Y / Triangle (keyboard Y) = put away**.
+   - **Gun-style free camera aim**: the right stick / mouse moves the camera freely while aiming; a centre crosshair is drawn.
+   - While aiming the ped plays the boat-minigame pressure-washer **aim pose clips** (`aim_idle_jason`, `aim_up_0_jason`, `aim_down_0_jason`, `aim_idle_up_0_jason`, `aim_idle_down_0_jason` + 45°/90° side clips) selected smoothly by camera pitch (relative to `AimPitchNeutralDeg=-27`, `AimPitchStepDeg=6`, `AimPitchHysteresisDeg=2`) with a **0.40 s cross-fade** and 200 ms switch cooldown.
+   - Walking freedom: the camera-facing stance heading is only forced while standing still; moving turns and walks normally in any direction.
+   - **The car is split into 4 sections — Front-Left, Front-Right, Rear-Left, Rear-Right — each worth 25%.** Only the section under the crosshair cleans (aim ray intersected against a car-shaped oriented box).
+   - **Dirt levels**: starting dirt is read from the real `GET_VEHICLE_DIRT_LEVEL` (a clean car stays clean). Each finished 25% section clears the mud / interior / localized-dirt / decal layer (`_RESET_ALL_VEHICLE_DIRT` + decal wash) and re-applies the remaining dirt level `0.75 → 0.50 → 0.25 → 0.0`; mud and interior dirt are also scaled down continuously with the dirt level. At all 4 sections (100%) a final deep clean (`_RESET_ALL_VEHICLE_DIRT`, dirt/mud/interior 0, `REMOVE_DECALS_FROM_VEHICLE` + `REMOVE_DECALS_IN_RANGE`) runs and SPOTLESS is announced.
+   - `DirtPerSecond=3.3` → about 7.6 s per 25% section, ~30 s for the whole car.
 5. **HUD**
-   - Modern top-right "VEHICLE CLEANLINESS" card with big percentage, status pill, progress bar.
-   - Bottom-right GTA VI-style **Hold A** pill prompt with circular radial progress ring.
+   - Top-right glass card **VEHICLE CLEANLINESS**: big %, status pill (READY / SPRAYING / SPOTLESS), progress bar and a **2×2 section grid** (top row Front-Left / Front-Right, bottom row Rear-Left / Rear-Right); the section being sprayed is outlined and the subtitle shows `Washing <section> (X%)`.
+   - Bottom-right **native-style hold prompt**: white circular badge with black outline + black key glyph (`A` controller / `E` keyboard), bold condensed ALL-CAPS white label with black outline, no pill background, white progress arc on the badge ring.
+   - Green instructional status text is removed; only red error status lines show.
+
+---
 
 ## Controls
 
 Controller:
-- Hold **A** — buy at a shop / take the washer unit out of the trunk / pick up the washer.
-- Hold **LT** aim, move right stick to aim, hold **RT** to spray.
-- **Y** put the washer away.
+- **Hold A** — buy / take washer from trunk / pick up washer.
+- **Hold LT** aim (free camera with right stick), **Hold RT** spray, **Y** put away.
 
 Keyboard & mouse:
-- Hold **E** — buy at a shop / take the washer unit out of the trunk / pick up the washer (same 0.65 s radial prompt; badge shows E instead of A).
-- Hold **Right Mouse Button** to aim, move the **mouse** to aim up/down/left/right (pose switches with camera pitch, body turns with yaw).
-- Hold **Left Mouse Button** to spray.
-- **Y** put the washer away.
-- **Insert** reload plugins; **F5** cycle hold-anim candidates; **Numpad** tunes water effect, **ALT+Numpad** tunes the wand, **Enter** saves to the INI.
+- **Hold E** — buy / take washer from trunk / pick up washer (hold prompt badge shows `E`).
+- **Hold Right Mouse** aim (mouse moves camera), **Hold Left Mouse** spray, **Y** put away.
+- **Insert** reload plugins. Debug: **F5** cycle hold-anim / PTFX debug candidates, **F4** cycle wand barrel axis (6 axes), **F10** clear particle effects; Numpad tunes water effect / wand and **Enter** saves to INI.
+
+---
 
 ## Installation
 
-1. Install **ViceHook 0.13.0** for GTA VI (VODKA).
-2. Copy these files into `...\vodka-win64\mods\`:
-   - `SelfCarWash.asi`
-   - `SelfCarWash.ini`
-3. Start the game. In game press **Insert** to reload plugins after editing the INI.
+1. Install **ViceHook 0.13.0** for GTA VI (VODKA / VISE runtime).
+2. Copy `SelfCarWash.asi` and `SelfCarWash.ini` into `...\vodka-win64\mods\`.
+3. Launch the game. In game press **Insert** to reload plugins after editing the INI.
+
+---
 
 ## Configuration (`SelfCarWash.ini`)
 
-Important keys (see the INI comments for the full list):
-
 | Key | Meaning |
 |---|---|
-| `HasPressureWasher` | 1 once bought (kept across restarts) |
-| `HoldModeMs` | legacy hold time (the VI pill prompt uses 0.65 s) |
-| `StoreRadius` / `CarRadius` | shop / trunk interaction radius |
-| `SprayDistance` | max distance to the car that the spray reaches |
-| `DirtPerSecond` | cleaning speed; 3.3 ≈ 30 seconds |
-| `WandModel` | held wand model (default `prop_am_ped_pressurewasher_wand_anim_01a`) |
-| `WandBone` / `WandOffset*` / `WandRot*` | wand attach bone (SKEL_R_Hand `0xB35ABA83`) and tuned offset/rotation |
-| `HoldAnimDict` / `HoldAnimClip` | pose clip (default boat minigame dict, `aim_idle_jason`) |
-| `UsePtfx` | 1 = own water effect (needed with boat pose clips) |
-| `PtfxOffsetX/Y/Z`, `PtfxRotX/Y/Z` | tuned water effect offset/rotation on the wand |
+| `HasPressureWasher` / `SpentCash` | 1 once bought (kept across restarts); tracked cash spending |
+| `RequireOwnedVehicle` | 1 (default) = only your registered/owned vehicles; 0 = any last driven vehicle |
+| `SectionDirtMode` | 0 (default) = dirt/mud levels step down per finished 25% section; 1 = experimental localized dirt splashes |
+| `StoreRadius` / `CarRadius` | shop / trunk / pickup radius (m) |
+| `SprayDistance` | max distance to the car the spray reaches (m) |
+| `DirtPerSecond` | cleaning speed (% per second of spraying; 3.3 ≈ 30 s total / 7.6 s per section) |
+| `WandModel` / `WandBone` / `WandOffset*` / `WandRot*` | wand prop, hand bone (`0xB35ABA83` SKEL_R_Hand) and attach transform |
+| `AimPitchNeutralDeg` / `AimPitchStepDeg` / `AimPitchHysteresisDeg` | vertical aim-pose bands relative to camera pitch |
+| `AimBlendSec` / `AimSwitchCooldownMs` | pose cross-fade (0.40 s) and min switch spacing (200 ms) |
+| `AimClip*` | boat-minigame clip names for all 5 vertical + diagonal/90° poses |
+| `PtfxAsset` / `PtfxEffect` / `PtfxScale` / `PtfxRot*` / `PtfxOffset*` | water spray particle effect |
+| `HoldAnim` / `AimSimulate` / `HoldAnimDict` / `HoldAnimClip` | pose clip enable / compatibility fields |
 
-Live tuning while the wand is out:
-- **F2** — cycle hold-anim candidates.
-- **ALT + Numpad** — wand offset/rotation (4/6 X, 8/2 Y, 9/3 Z, 1/7 rot X, 0/. rot Y, −/+ rot Z; Shift = fine).
-- **Numpad (no ALT)** — water effect offset/rotation while spraying.
-- **Enter** — save tuned values to the INI.
-
-## Known issues / WIP
-
-- **Not perfect yet** — this is an experimental mod; behaviour can change between builds.
-- Cleaning with `SET_VEHICLE_DIRT_LEVEL` only visibly responds at `0.0` on this game build; intermediate dirt levels did not show a staged visual clean (the car snaps clean at the end of the 30 s instead of visibly stepping cleaner every ~10 s).
-- Tyre/wheel dirt may not fully clear.
-- Aim currently combines body yaw (left/right) + pitch-selected pose clips (idle/up/down); the left/right 90° and 45° diagonal minigame clips are not all wired into the automatic aim yet.
-- The ground washer unit is a simple spawned prop; it can be affected by physics/collisions and was tuned by hand (position may need small tweaks per car).
-- The prompt confirmation sound (`PLAY_SOUND_FRONTEND`) is not available in this build's native table, so no sound is played on prompt completion.
-- Tested with ViceHook 0.13.0, game build 1794606036.
+---
 
 ## Resources & credits
 
-Made possible by / built with:
-
-- **ViceHook 0.13.0** + **ViceHook SDK** — plugin loader, native invocation, overlay drawing (`drawRect`, `drawText`, `drawPoly`, `drawLine`).
-- **OpenSix 1.7.2** (read-only GTA VI RPF9 archive browser) — used heavily to find and inspect game assets, clip dictionaries, model names and animation clips.
-- **GTA VI game data** (extracted/inspected via OpenSix):
-  - Animation dictionary `scripted@contact_missions@com_kbos_plndate@ig3_cleaning_boat_minigame` (Jason + washer pressure-washer aim pose clips such as `aim_idle_jason`, `aim_up_0_jason`, `aim_down_0_jason`, `aim_left_90_jason`, `aim_right_90_jason`, diagonals, etc.).
-  - Ambient clip dictionaries `ambient@scenarios@prop@pressurewasher@wall@male_a@average@*`.
-  - Prop models `prop_am_pressurewasher_electric_01a` (trunk ground unit) and `prop_am_ped_pressurewasher_wand_anim_01a` (held wand).
-  - Native IDs / signatures from the ViceHook `natives-1794606036.json` data and NativeDB-style lists.
-- **ViceTracer** (custom in-house tracer plugin) and mission trace captures used to learn the mission's anim scene / scripted anim / PTFX calls.
-- Huge thanks to the GTA VI modding community and the ViceHook authors.
+- **ViceHook 0.13.0 + ViceHook SDK** — plugin loader, native invocation, overlay drawing.
+- **OpenSix 1.7.2** — used to find and inspect GTA VI assets: boat-cleaning minigame dictionary `scripted@contact_missions@com_kbos_plndate@ig3_cleaning_boat_minigame`, ambient pressure-washer dictionaries, and the models `prop_am_pressurewasher_electric_01a`, `prop_am_ped_pressurewasher_anim_01a`, `prop_am_ped_pressurewasher_wand_anim_01a`.
+- ViceHook / VISE native table (`natives.1.0.2.1.json`) + ViceHook SDK `natives.h`.
+- Thanks to the ViceHook authors and the GTA VI modding community.
 
 ## Building from source
 
-`build_selfcarwash.cmd` compiles `selfcarwash.cpp` with MSVC x64 against the ViceHook SDK (`ViceHook.lib`, `natives.h`). Edit the `SDK`, `INC`, `OUT` paths at the top of the script for your machine, then run it in a developer command prompt.
+`build_selfcarwash.cmd` compiles `selfcarwash.cpp` with MSVC x64 (`/O2 /MT /std:c++17 /LD`) against the ViceHook SDK (`ViceHook.lib`, `natives.h`). Edit the `SDK`, `INC`, `OUT` paths at the top of the script for your machine, then run it in a Developer Command Prompt.
 
 ## Disclaimer
 
-Fan-made, non-commercial mod for personal use. Not affiliated with Rockstar Games or Take-Two Interactive. Use at your own risk.
+Fan-made, non-commercial mod for personal use. Not affiliated with Rockstar Games or Take-Two Interactive. Use at your own risk; keep backups of your saves.
