@@ -399,7 +399,10 @@ static void EnsureIniTemplate() {
         "; AimGunMode = 0 (default): our pressure-washer clip hold/animation (pose clips + manual pose controls).\r\n"
         ";   1 = experimental real gun-aim mode: game weapon-aim pose drives the arms continuously (no clip poses).\r\n"
         "; AimWeaponHash = 0: use the player's currently equipped weapon (hidden) for the aim pose; or a weapon hash.\r\n"
-        "; AimPoseManual = 1: the aim pose stays fixed where you put it; while aiming (LT/RMB) HOLD R3 + Right Stick:\r\n";   Up/Down steps the vertical pose (down / idle_down / middle / idle_up / up), Left/Right toggles the side\r\n";   pose. A plain R3 click cycles the vertical pose up (wraps from up to down). Camera look is blocked while\r\n";   R3 is held. Keyboard: Arrow Up/Down = level, Arrow Left/Right = side. 0 = auto pose from elevation bands.\r\n"
+        "; AimPoseManual = 1: the aim pose stays fixed where you put it; while aiming (LT/RMB) HOLD R3 + Right Stick:\r\n"
+        ";   Up/Down steps the vertical pose (down / idle_down / middle / idle_up / up), Left/Right toggles the side\r\n"
+        ";   pose. A plain R3 click cycles the vertical pose up (wraps from up to down). Camera look is blocked while\r\n"
+        ";   R3 is held. Keyboard: Arrow Up/Down = level, Arrow Left/Right = side. 0 = auto pose from elevation bands.\r\n"
         ";   Pose switches play the new clip directly over the old one (no stop/clear) so the arms blend between poses;\r\n"
         ";   the next level is taken one step at a time, so up/down runs through the middle clips in order.\r\n"
         "; AimClipIdle=aim_idle_jason\r\n"
@@ -2651,7 +2654,6 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
                     PAD::DISABLE_CONTROL_ACTION(0, 2, TRUE);   // INPUT_LOOK_UD
                     const bool sUp = stickY > 12000, sDown = stickY < -12000;
                     const bool sLeft = stickX < -12000, sRight = stickX > 12000;
-                    if ((sUp || sDown || sLeft || sRight) && stickY > -6000 && stickY < 6000) r3MovedStick = r3MovedStick;
                     if (sUp && !prevR3StickUp) { if (vlevel < 2) vlevel += 1; r3MovedStick = true; }
                     if (sDown && !prevR3StickDown) { if (vlevel > -2) vlevel -= 1; r3MovedStick = true; }
                     if (sLeft && !prevR3StickLeft) { hdir = (hdir == -1) ? 0 : -1; r3MovedStick = true; }
