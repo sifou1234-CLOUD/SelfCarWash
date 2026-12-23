@@ -2708,7 +2708,7 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
                     vh::invoke<void>(0x9B34CD75B2EA1B68ull, washVeh, 0.0f);   // VEHICLE::_SET_MUD_LEVEL_FOR_VEHICLE
                     vh::invoke<void>(0x5575CDEB38C8B5A0ull, washVeh, 0.0f);   // VEHICLE::_SET_INTERIOR_DIRT_LEVEL
                     GRAPHICS::REMOVE_DECALS_FROM_VEHICLE(washVeh);
-                    GRAPHICS::REMOVE_DECALS_IN_RANGE(vc, 6.0f, 1.0f);
+                    GRAPHICS::REMOVE_DECALS_IN_RANGE(vc, 6.0f);
                     logLine("SelfCarWash: final deep-clean level: _RESET_ALL_VEHICLE_DIRT + dirt 0 + mud 0 + interior dirt 0 + decals removed -> 100% clean");
                 }
             }
