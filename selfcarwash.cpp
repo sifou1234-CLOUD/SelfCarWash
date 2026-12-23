@@ -91,15 +91,11 @@ struct Config {
     int holdAnimMovement = 1;      // 1 = movement-allowed flag (32)
     std::string holdAnimDict = "ambient@scenarios@prop@pressurewasher@wall@male_a@average@base";
     std::string holdAnimClip = "base";
-    // ---- aim pose clips + aim-elevation mapping (all tunable in the INI, boat-cleaning minigame dictionary) ----
+    // ---- aim pose clips + pitch mapping (all tunable in the INI, boat-cleaning minigame dictionary) ----
     // Vertical levels: 0 = idle (middle) | +1 = idle_up | +2 = up | -1 = idle_down | -2 = down.
-    // The level is chosen from the ELEVATION OF THE AIM TARGET seen from the wand/hand, not from raw camera
-    // pitch: elevation = angle (deg) of (aim point on the car - wand) above horizontal. A roof is around +8..+15,
-    // a hood/door around 0..-8, wheels around -18..-30, the ground further down. Bands are relative to
-    // AimElevNeutralDeg: rel = smoothedElevation - neutral; |rel| <= step -> idle, step..2*step -> idle_up /
-    // idle_down, beyond 2*step -> up / down. Left/right 45 diagonals combine vlevel with the right-stick X. That
-    // way the pose matches what you are aiming at (roof = slight up pose) without having to swing the camera to a
-    // special pitch, so the car stays in view.
+    // Raw gameplay camera pitch in third person rests around -25..-30 deg (always looking slightly down), so the
+    // mapping is relative to AimPitchNeutralDeg: rel = cameraPitch - neutral. |rel| <= step -> idle; step..2*step ->
+    // idle_up / idle_down; beyond 2*step -> up / down. Left/right 45 diagonals combine vlevel with the right-stick X.
     std::string aimClipIdle = "aim_idle_jason";
     std::string aimClipIdleUp = "aim_idle_up_0_jason";
     std::string aimClipIdleDown = "aim_idle_down_0_jason";
@@ -115,14 +111,11 @@ struct Config {
     std::string aimClipIdleUpRight = "aim_idle_up_right_45_jason";
     std::string aimClipIdleDownLeft = "aim_idle_down_left_45_jason";
     std::string aimClipIdleDownRight = "aim_idle_down_right_45_jason";
-    float aimElevNeutralDeg = -2.0f;   // target elevation (deg) treated as level / middle aim (slight upward bias)
-    float aimElevStepDeg = 5.0f;       // elevation width (deg) of each band around neutral
-    float aimElevHysteresisDeg = 2.0f; // extra elevation beyond a band boundary needed to step to the next level
+    float aimPitchNeutralDeg = -27.0f;  // camera pitch (deg) treated as level / middle aim
+    float aimPitchStepDeg = 6.0f;       // pitch width (deg) of each band around neutral: 5 levels fit inside ~28 deg of camera travel
+    float aimPitchHysteresisDeg = 2.0f; // extra pitch beyond a band boundary needed to step to the next level
     float aimBlendSec = 0.40f;          // cross-fade time (seconds) when switching aim pose clips
     int aimSwitchCooldownMs = 200;      // minimum time between pose clip switches so blends are not cut off
-    int aimPoseManual = 1;              // 1 = pose is fixed and chosen with D-pad/arrow keys while aiming; 0 = auto from target elevation
-    int aimGunMode = 2;                 // 2 = clip hold animation + wand prop tracks crosshair (hybrid free aim, default); 0 = clip poses + pose buttons; 1 = engine gun-aim pose
-    uint32_t aimWeaponHash = 0;         // gun-aim weapon: 0 = keep the player's own equipped weapon (hidden), nonzero = force this hash
 };
 static Config g_cfg;
 
@@ -382,28 +375,19 @@ static void EnsureIniTemplate() {
     ";   Plain Numpad keys now tune the WATER effect (PtfxOffsetX/Y/Z, PtfxRotX/Y/Z; default 0 = bone origin / hand)\r\n"
     ";   live while spraying. Hold ALT with the same keys to tune/re-attach the wand prop instead.\r\n"
     ";   Numpad Enter (or Enter) writes wand + water effect values to the INI and the log.\r\n"
-        "; --- Aim pose clips (boat-cleaning minigame dictionary) + target-elevation mapping ---\r\n"
-        ";   The vertical pose follows the ELEVATION OF THE AIM POINT on the car seen from the wand/hand, not\r\n"
-        ";   camera pitch: elevation = angle (deg) of (aim point - wand) above horizontal (roof ~ +8..+15, hood ~\r\n"
-        ";   0..-8, wheels ~ -18..-30, ground further down). rel = smoothedElevation - AimElevNeutralDeg.\r\n"
-        ";   |rel| <= AimElevStepDeg -> middle (AimClipIdle); rel in +step..+2*step -> AimClipIdleUp;\r\n"
+        "; --- Aim pose clips (boat-cleaning minigame dictionary) + vertical pitch mapping ---\r\n"
+        ";   The gameplay camera in third person rests around -27 deg (always looking slightly down), so the\r\n"
+        ";   vertical aim bands are RELATIVE to AimPitchNeutralDeg: rel = smoothedCamPitch - AimPitchNeutralDeg.\r\n"
+        ";   |rel| <= AimPitchStepDeg -> middle (AimClipIdle); rel in +step..+2*step -> AimClipIdleUp;\r\n"
         ";   rel > +2*step -> AimClipUp; rel in -2*step..-step -> AimClipIdleDown; rel < -2*step -> AimClipDown.\r\n"
         ";   Right stick left/right while aiming picks the matching 45-degree diagonal clip; pure left/right in\r\n"
         ";   the middle band uses AimClipLeft / AimClipRight (90 degree clips).\r\n"
         ";   F5 while holding the wand cycles all 19 boat-minigame clips so you can preview/tune them live.\r\n"
-        "; AimElevNeutralDeg = target elevation (deg) treated as level / middle aim (default -2, slight upward bias).\r\n"
-        "; AimElevStepDeg = elevation width (deg) of each band around neutral (default 5).\r\n"
-        "; AimElevHysteresisDeg = extra elevation (deg) beyond a band boundary before stepping to the next level (default 2).\r\n"
+        "; AimPitchNeutralDeg = camera pitch (deg) treated as level / middle aim (default -27).\r\n"
+        "; AimPitchStepDeg = pitch width (deg) of each band around neutral (default 6; 5 levels fit inside ~28 deg of camera travel).\r\n"
+        "; AimPitchHysteresisDeg = extra pitch (deg) beyond a band boundary before stepping to the next level (default 2).\r\n"
         "; AimBlendSec = cross-fade time (seconds) when the pose switches to another clip (default 0.40).\r\n"
         "; AimSwitchCooldownMs = minimum milliseconds between pose clip switches so a blend is never cut off (default 200).\r\n"
-        "; AimGunMode = 2 (default): hybrid free aim - the pressure-washer hold clip stays on the ped and the wand\r\n"
-        ";   prop rotates continuously toward the crosshair (right stick free aim, no pose buttons). 0 = clip poses with\r\n"
-        ";   R3 pose controls. 1 = engine gun-aim pose (no clip animation). F4 cycles the wand barrel axis (6 axes).\r\n"
-        "; AimWeaponHash = 0: use the player's currently equipped weapon (hidden) for the aim pose; or a weapon hash.\r\n"
-        "; AimPoseManual = 1: the aim pose stays fixed where you put it; while aiming (LT/RMB) HOLD R3 + Right Stick:\r\n"
-        ";   Up/Down steps the vertical pose (down / idle_down / middle / idle_up / up), Left/Right toggles the side\r\n"
-        ";   pose. A plain R3 click cycles the vertical pose up (wraps from up to down). Camera look is blocked while\r\n"
-        ";   R3 is held. Keyboard: Arrow Up/Down = level, Arrow Left/Right = side. 0 = auto pose from elevation bands.\r\n"
         ";   Pose switches play the new clip directly over the old one (no stop/clear) so the arms blend between poses;\r\n"
         ";   the next level is taken one step at a time, so up/down runs through the middle clips in order.\r\n"
         "; AimClipIdle=aim_idle_jason\r\n"
@@ -462,14 +446,11 @@ static void EnsureIniTemplate() {
         "HoldAnimMovement=1\r\n"
         "HoldAnimDict=ambient@scenarios@prop@pressurewasher@wall@male_a@average@base\r\n"
         "HoldAnimClip=base\r\n"
-        "AimElevNeutralDeg=-2.0\r\n"
-        "AimElevStepDeg=5.0\r\n"
-        "AimElevHysteresisDeg=2.0\r\n"
+        "AimPitchNeutralDeg=-27.0\r\n"
+        "AimPitchStepDeg=6.0\r\n"
+        "AimPitchHysteresisDeg=2.0\r\n"
         "AimBlendSec=0.40\r\n"
         "AimSwitchCooldownMs=200\r\n"
-        "AimPoseManual=1\r\n"
-        "AimGunMode=2\r\n"
-        "AimWeaponHash=0\r\n"
         "AimClipIdle=aim_idle_jason\r\n"
         "AimClipIdleUp=aim_idle_up_0_jason\r\n"
         "AimClipIdleDown=aim_idle_down_0_jason\r\n"
@@ -604,14 +585,11 @@ static void LoadConfig() {
     g_cfg.aimClipIdleUpRight = ReadIniClip(L"AimClipIdleUpRight", "aim_idle_up_right_45_jason");
     g_cfg.aimClipIdleDownLeft = ReadIniClip(L"AimClipIdleDownLeft", "aim_idle_down_left_45_jason");
     g_cfg.aimClipIdleDownRight = ReadIniClip(L"AimClipIdleDownRight", "aim_idle_down_right_45_jason");
-    g_cfg.aimElevNeutralDeg = ReadIniFloat(L"AimElevNeutralDeg", -2.0f, -90.0f, 90.0f);
-    g_cfg.aimElevStepDeg = ReadIniFloat(L"AimElevStepDeg", 5.0f, 1.0f, 45.0f);
-    g_cfg.aimElevHysteresisDeg = ReadIniFloat(L"AimElevHysteresisDeg", 2.0f, 0.0f, 15.0f);
+    g_cfg.aimPitchNeutralDeg = ReadIniFloat(L"AimPitchNeutralDeg", -27.0f, -90.0f, 90.0f);
+    g_cfg.aimPitchStepDeg = ReadIniFloat(L"AimPitchStepDeg", 6.0f, 1.0f, 45.0f);
+    g_cfg.aimPitchHysteresisDeg = ReadIniFloat(L"AimPitchHysteresisDeg", 2.0f, 0.0f, 15.0f);
     g_cfg.aimBlendSec = ReadIniFloat(L"AimBlendSec", 0.40f, 0.05f, 2.0f);
     g_cfg.aimSwitchCooldownMs = ReadIniInt(L"AimSwitchCooldownMs", 200, 0, 2000);
-    g_cfg.aimPoseManual = ReadIniInt(L"AimPoseManual", 1, 0, 1);
-    g_cfg.aimGunMode = ReadIniInt(L"AimGunMode", 2, 0, 2);
-    g_cfg.aimWeaponHash = ReadIniU32(L"AimWeaponHash", 0);
     g_cfg.wandOffX = ReadIniFloat(L"WandOffsetX", 0.120f, -2.0f, 2.0f);
     g_cfg.wandOffY = ReadIniFloat(L"WandOffsetY", 0.000f, -2.0f, 2.0f);
     g_cfg.wandOffZ = ReadIniFloat(L"WandOffsetZ", -0.080f, -2.0f, 2.0f);
@@ -1106,163 +1084,18 @@ static Vector3 ComputeCameraForward() {
     return MakeVec(-std::sin(rz) * std::cos(rx), std::cos(rz) * std::cos(rx), std::sin(rx));
 }
 
-// Unclamped camera forward vector (radians on this build) for the aim-target ray.
-static Vector3 ComputeCameraForwardRaw() {
-    const Vector3 cr = CAM::GET_GAMEPLAY_CAM_ROT(2);
-    float rx = cr.x;
-    if (!(rx == rx)) rx = 0.0f;
-    const float rz = cr.z;
-    return MakeVec(-std::sin(rz) * std::cos(rx), std::cos(rz) * std::cos(rx), std::sin(rx));
-}
-
-// Point on the wash vehicle that the gameplay camera is pointing at: the point on the camera look ray closest to
-// the vehicle centre (camera ray projected onto the car). Aiming at the roof puts this point near roof height,
-// aiming at the wheels near wheel height. It is evaluated once per frame from the camera ray only (no feedback from
-// the pose or the moving wand). Fallback (no vehicle): the point 10 m along the camera ray.
-static Vector3 ComputeAimTargetPoint() {
-    const Vector3 f = ComputeCameraForwardRaw();
-    const Vector3 cam = CAM::GET_GAMEPLAY_CAM_COORD();
-    if (!FiniteVec(f) || !FiniteVec(cam)) return MakeVec(0.0f, 0.0f, 0.0f);
-    const Vector3 fallback = MakeVec(cam.x + f.x * 10.0f, cam.y + f.y * 10.0f, cam.z + f.z * 10.0f);
-    Entity veh = EntityUsable(g_trunkVeh) ? g_trunkVeh : (EntityUsable(g_lastVehicle) ? g_lastVehicle : Entity{});
-    if (!EntityUsable(veh)) return fallback;
-    const Vector3 vc = ENTITY::GET_ENTITY_COORDS(veh, TRUE);
-    if (!FiniteVec(vc)) return fallback;
-    const Vector3 center = MakeVec(vc.x, vc.y, vc.z + 0.70f);
-    const float ocx = center.x - cam.x, ocy = center.y - cam.y, ocz = center.z - cam.z;
-    const float tca = ocx * f.x + ocy * f.y + ocz * f.z;
-    if (tca <= 0.3f) return fallback;
-    float t = tca;
-    if (t < 1.0f) t = 1.0f;
-    if (t > 20.0f) t = 20.0f;
-    return MakeVec(cam.x + f.x * t, cam.y + f.y * t, cam.z + f.z * t);
-}
-
-// Direction from the nozzle tip to the aim point on the car (what the player is looking at).
+// Direction from the nozzle tip to the point 12 m ahead of the gameplay camera (what the player is looking at).
 static Vector3 ComputeAimDirFrom(const Vector3& from) {
     const Vector3 f = ComputeCameraForward();
     const Vector3 cam = CAM::GET_GAMEPLAY_CAM_COORD();
     if (FiniteVec(f) && FiniteVec(cam)) {
-        const Vector3 tgt = ComputeAimTargetPoint();
-        float tx = tgt.x - from.x, ty = tgt.y - from.y, tz = tgt.z - from.z;
-        float len = std::sqrt(tx * tx + ty * ty + tz * tz);
-        if (len > 0.05f && FiniteVec(tgt)) return MakeVec(tx / len, ty / len, tz / len);
-        tx = (cam.x + f.x * 12.0f) - from.x;
-        ty = (cam.y + f.y * 12.0f) - from.y;
-        tz = (cam.z + f.z * 12.0f) - from.z;
-        len = std::sqrt(tx * tx + ty * ty + tz * tz);
+        const float tx = (cam.x + f.x * 12.0f) - from.x;
+        const float ty = (cam.y + f.y * 12.0f) - from.y;
+        const float tz = (cam.z + f.z * 12.0f) - from.z;
+        const float len = std::sqrt(tx * tx + ty * ty + tz * tz);
         if (len > 0.05f) return MakeVec(tx / len, ty / len, tz / len);
     }
     return f;
-}
-
-// ---- hybrid free aim: keep the washer clip on the ped, rotate the WAND PROP toward the aim point every frame --------
-// Quaternion helpers. The game uses rotation order 2 = YXZ (R = Ry * Rx * Rz) for Euler<->matrix; ATTACH_ENTITY_TO_ENTITY
-// takes a rotation vector in RADIANS in that order, and GET_ENTITY_ROTATION(e, 2) returns Euler radians in the same order.
-struct Q4 { float x, y, z, w; };
-static Q4 QNorm(Q4 q) {
-    const float l = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
-    if (l < 1e-8f) return Q4{0.0f, 0.0f, 0.0f, 1.0f};
-    q.x /= l; q.y /= l; q.z /= l; q.w /= l;
-    return q;
-}
-static Q4 QMul(Q4 a, Q4 b) {
-    return Q4{
-        a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
-        a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
-        a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
-        a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z };
-}
-static Q4 QConj(Q4 q) { return Q4{-q.x, -q.y, -q.z, q.w}; }
-static Q4 QFromAxisAngle(float ax, float ay, float az, float ang) {
-    const float s = std::sin(ang * 0.5f);
-    return Q4{ax * s, ay * s, az * s, std::cos(ang * 0.5f)};
-}
-static Q4 QFromYXZ(float x, float y, float z) {
-    const Q4 qx = QFromAxisAngle(1.0f, 0.0f, 0.0f, x);
-    const Q4 qy = QFromAxisAngle(0.0f, 1.0f, 0.0f, y);
-    const Q4 qz = QFromAxisAngle(0.0f, 0.0f, 1.0f, z);
-    return QMul(QMul(qy, qx), qz);
-}
-static Vector3 QRot(Q4 q, const Vector3& v) {
-    // v' = v + 2*w*(u x v) + 2*u x (u x v), u = (q.x, q.y, q.z)
-    const float cx = q.y * v.z - q.z * v.y;
-    const float cy = q.z * v.x - q.x * v.z;
-    const float cz = q.x * v.y - q.y * v.x;
-    const float ccx = q.y * cz - q.z * cy;
-    const float ccy = q.z * cx - q.x * cz;
-    const float ccz = q.x * cy - q.y * cx;
-    return MakeVec(v.x + 2.0f * (q.w * cx + ccx), v.y + 2.0f * (q.w * cy + ccy), v.z + 2.0f * (q.w * cz + ccz));
-}
-static Vector3 EulerYXZFromQ(Q4 q) {
-    q = QNorm(q);
-    const float m02 = 2.0f * (q.x * q.z + q.y * q.w);
-    const float m10 = 2.0f * (q.x * q.y + q.z * q.w);
-    const float m11 = 1.0f - 2.0f * (q.x * q.x + q.z * q.z);
-    const float m12 = 2.0f * (q.y * q.z - q.x * q.w);
-    const float m22 = 1.0f - 2.0f * (q.x * q.x + q.y * q.y);
-    float sx = -m12;
-    if (sx > 1.0f) sx = 1.0f;
-    if (sx < -1.0f) sx = -1.0f;
-    return MakeVec(std::asin(sx), std::atan2(m02, m22), std::atan2(m10, m11));
-}
-
-static bool g_hybridWandInit = false;
-static Q4 g_hybridWandLocal{0.0f, 0.0f, 0.0f, 1.0f};
-
-// Rotates the attached wand prop about the hand so its barrel axis (kTipAxes[g_tipAxisIdx], F4 cycles) points from the
-// wand at the aim point on the car. The ped keeps playing the pressure-washer hold clip, so the animation stays the
-// same while the wand itself tracks the crosshair continuously with the right stick / camera.
-static void ApplyHybridWandAim(Entity ped) {
-    if (!EntityUsable(ped) || !EntityUsable(g_wandObj) || g_wandBoneIndex <= 0) return;
-    if (!g_hybridWandInit) {
-        const float d2r = 0.01745329252f;
-        g_hybridWandLocal = QNorm(QFromYXZ(g_cfg.wandRotX * d2r, g_cfg.wandRotY * d2r, g_cfg.wandRotZ * d2r));
-        g_hybridWandInit = true;
-    }
-    const Vector3 wpos = ENTITY::GET_ENTITY_COORDS(g_wandObj, TRUE);
-    const Vector3 target = ComputeAimTargetPoint();
-    if (!FiniteVec(wpos) || !FiniteVec(target)) return;
-    Vector3 d = MakeVec(target.x - wpos.x, target.y - wpos.y, target.z - wpos.z);
-    const float dl = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
-    if (dl < 0.25f) return;
-    d.x /= dl; d.y /= dl; d.z /= dl;
-    const Vector3 er = ENTITY::GET_ENTITY_ROTATION(g_wandObj, 2);
-    if (!FiniteVec(er)) return;
-    const Q4 qw = QNorm(QFromYXZ(er.x, er.y, er.z));
-    const Vector3 axisLocal = kTipAxes[g_tipAxisIdx];
-    Vector3 b = QRot(qw, axisLocal);
-    const float bl = std::sqrt(b.x * b.x + b.y * b.y + b.z * b.z);
-    if (bl < 0.5f) return;
-    b.x /= bl; b.y /= bl; b.z /= bl;
-    const float dot = b.x * d.x + b.y * d.y + b.z * d.z;
-    Q4 D{0.0f, 0.0f, 0.0f, 1.0f};
-    if (dot < 0.999999f) {
-        if (dot < -0.9999f) {
-            Vector3 p = MakeVec(0.0f, 0.0f, 1.0f);
-            if (std::fabs(b.z) > 0.9f) p = MakeVec(0.0f, 1.0f, 0.0f);
-            float cx = b.y * p.z - b.z * p.y, cy = b.z * p.x - b.x * p.z, cz = b.x * p.y - b.y * p.x;
-            const float cl = std::sqrt(cx * cx + cy * cy + cz * cz);
-            if (cl < 1e-5f) return;
-            D = QFromAxisAngle(cx / cl, cy / cl, cz / cl, 3.14159265f);
-        } else {
-            const float cx = b.y * d.z - b.z * d.y, cy = b.z * d.x - b.x * d.z, cz = b.x * d.y - b.y * d.x;
-            const float cl = std::sqrt(cx * cx + cy * cy + cz * cz);
-            if (cl < 1e-6f) return;
-            float dt = dot;
-            if (dt > 1.0f) dt = 1.0f;
-            if (dt < -1.0f) dt = -1.0f;
-            D = QFromAxisAngle(cx / cl, cy / cl, cz / cl, std::acos(dt));
-        }
-    }
-    // World rotation needed to map the barrel to d is D: qd = D * qw. The local attach delta is C = conj(qw) * qd, and
-    // the new local attach rotation is q_local * C (post-multiply = rotate in the wand's own frame).
-    const Q4 qd = QMul(D, qw);
-    const Q4 C = QMul(QConj(qw), qd);
-    g_hybridWandLocal = QNorm(QMul(g_hybridWandLocal, C));
-    const Vector3 euler = EulerYXZFromQ(g_hybridWandLocal);
-    const Vector3 off = MakeVec(g_cfg.wandOffX, g_cfg.wandOffY, g_cfg.wandOffZ);
-    ENTITY::ATTACH_ENTITY_TO_ENTITY(g_wandObj, ped, g_wandBoneIndex, off, euler, FALSE, FALSE, FALSE, TRUE, 2);
 }
 
 // Euler rotation for the at-coord effect so its jet points along world direction d. The looped power-washer effect
@@ -1435,9 +1268,7 @@ static void EnsureSprayPtfx(Entity ped, Entity wand, const char* tag) {
             const Vector3 sprayPos = ComputeWandTipWorld(ped, wand, ppos);
             const Vector3 aimRot = AimDirToPtfxRot(ComputeAimDirFrom(sprayPos));
             vh::invoke<void>(kSetPtfxLoopedOffsetsId, g_ptfxHandle, sprayPos, aimRot);
-            // face the way the camera looks so the wand/hand and the jet line up
-            const Vector3 cr = CAM::GET_GAMEPLAY_CAM_ROT(2);
-            if (FiniteVec(cr)) ENTITY::SET_ENTITY_HEADING(ped, cr.z);  // this build: cam yaw and heading are both radians
+            // (no heading force here: the stance heading is applied only while standing still, walking stays free)
             LogWandGeomDiag(ped, wand, sprayPos, aimRot);
         }
         return;
@@ -1638,31 +1469,11 @@ static void StopAimScene(Entity ped) {
 // (_HIDE_PED_WEAPONS), so only the wand shows and the game's own weapon aim pose drives the arms. Firing stays disabled.
 static const uint32_t kMissionWasherWeapon = 0x5595784Fu;
 static uint32_t g_prevWeaponHash = 0;
-static uint32_t g_aimWeaponUsed = 0;
 
 static void EquipMissionWeapon(Entity ped) {
     if (!EntityUsable(ped)) return;
     alignas(16) uint32_t cur = 0;
     if (WEAPON::GET_CURRENT_PED_WEAPON(ped, reinterpret_cast<Any>(&cur), 0, TRUE) != FALSE) g_prevWeaponHash = cur;
-    g_aimWeaponUsed = 0;
-    if (g_cfg.aimGunMode) {
-        // Gun aim mode: let the game's own weapon-aim system drive the arms continuously (same mechanism the player
-        // uses when aiming a real gun). The weapon model is hidden so only our wand prop is visible in the right hand.
-        // Weapon = AimWeaponHash if set, else the player's currently equipped weapon, else the best owned weapon,
-        // else the mission pressure-washer weapon.
-        uint32_t use = g_cfg.aimWeaponHash;
-        if (use == 0 && g_prevWeaponHash != 0) use = g_prevWeaponHash;
-        if (use == 0) use = (uint32_t)WEAPON::GET_BEST_PED_WEAPON(ped, TRUE, TRUE);
-        if (use == 0) use = kMissionWasherWeapon;
-        g_aimWeaponUsed = use;
-        if (use != g_prevWeaponHash) WEAPON::SET_CURRENT_PED_WEAPON(ped, (Hash)use, TRUE, 0, FALSE, FALSE, 4);
-        WEAPON::_HIDE_PED_WEAPONS(ped, 2, TRUE);
-        char l[300];
-        std::snprintf(l, sizeof(l), "SelfCarWash: gun-aim mode: weapon 0x%08X used for the arm aim pose, model hidden (player's weapon 0x%08X, configured 0x%08X)",
-                      (unsigned)use, (unsigned)g_prevWeaponHash, (unsigned)g_cfg.aimWeaponHash);
-        logLine(l);
-        return;
-    }
     WEAPON::SET_CURRENT_PED_WEAPON(ped, kMissionWasherWeapon, TRUE, 0, FALSE, FALSE, 4);
     WEAPON::_HIDE_PED_WEAPONS(ped, 2, TRUE);
     char l[220];
@@ -1674,12 +1485,10 @@ static void RestoreMissionWeapon(Entity ped) {
     if (!EntityUsable(ped)) return;
     WEAPON::_HIDE_PED_WEAPONS(ped, 2, FALSE);
     if (g_prevWeaponHash != 0) WEAPON::SET_CURRENT_PED_WEAPON(ped, g_prevWeaponHash, TRUE, 0, FALSE, FALSE, 4);
-    char l[220];
-    std::snprintf(l, sizeof(l), "SelfCarWash: aim weapon removed (used 0x%08X), player's weapon 0x%08X restored",
-                  (unsigned)g_aimWeaponUsed, (unsigned)g_prevWeaponHash);
+    char l[200];
+    std::snprintf(l, sizeof(l), "SelfCarWash: mission weapon removed, previous weapon 0x%08X restored", (unsigned)g_prevWeaponHash);
     logLine(l);
     g_prevWeaponHash = 0;
-    g_aimWeaponUsed = 0;
 }
 
 static void PutAwayWand(const char* reason) {
@@ -2650,15 +2459,13 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
     // centre crosshair while LT is held.
     if (ltAim != g_aimActive) {
         g_aimActive = ltAim;
-        logLine(ltAim ? (g_cfg.aimGunMode
-                    ? "SelfCarWash: aim ON (LT / RMB) - gun-aim mode: game weapon aim drives the arms, scripted pose clips off"
-                    : "SelfCarWash: aim ON (LT / RMB) - crosshair shown, camera free, clip poses on")
-                  : "SelfCarWash: aim OFF (LT / RMB)");
+        logLine(ltAim ? "SelfCarWash: aim ON (LT / RMB) - crosshair shown, camera free"
+                      : "SelfCarWash: aim OFF (LT / RMB)");
     }
     // AimSimulate=1: while LT is held let the game's own aiming state pose the arms for the equipped (hidden) washer
     // weapon, instead of the fixed hold clip + IK + manual wand tilt. The camera stays free (we do not use forced aim).
     const int playerIdx = PLAYER::GET_PLAYER_INDEX();
-    if (g_cfg.aimSimulate && !g_cfg.aimGunMode) {
+    if (g_cfg.aimSimulate) {
         if (ltAim && !g_simAimingActive) {
             PLAYER::SET_PLAYER_SIMULATE_AIMING(playerIdx, TRUE);
             g_simAimingActive = true;
@@ -2677,12 +2484,24 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
     bool spraying = false;
     if (ltAim && rtSpray && dist <= g_cfg.sprayDistance) spraying = true;
 
-    // NOTE: B/X used to slowly offset g_aimPitchOffset here; B/X are now the manual aim-pose Up/Down buttons while
-    // aiming (manual pose control), so that offset stays 0.
+    // Walking freedom: the "face the camera" stance heading is applied ONLY while standing still. While the left
+    // stick / WASD actually moves, the ped turns and walks normally in any direction (left/back included) instead
+    // of being pinned facing the camera.
+    const bool movingByPad = havePad && (std::abs((int)pad.thumbLX) > 8000 || std::abs((int)pad.thumbLY) > 8000);
+    const bool movingByKey = focus && (KeyDown('W') || KeyDown('A') || KeyDown('S') || KeyDown('D'));
+    const bool playerMoving = movingByPad || movingByKey;
+
+    // B = aim up, X = aim down (while LT aim or spray is held). Their normal game jobs are not blocked by this build.
     if (ltAim || spraying) {
+        if (havePad) {
+            if ((pad.buttons & XINPUT_GAMEPAD_B) != 0) g_aimPitchOffset += 40.0f * dt;
+            if ((pad.buttons & XINPUT_GAMEPAD_X) != 0) g_aimPitchOffset -= 40.0f * dt;
+            if (g_aimPitchOffset > 45.0f) g_aimPitchOffset = 45.0f;
+            if (g_aimPitchOffset < -45.0f) g_aimPitchOffset = -45.0f;
+        }
         // Weapon-aim style: while LT / RMB is held the character turns to face the camera yaw every frame, so the
         // camera always stays behind the character (over-the-shoulder aim view) and the centre crosshair is the aim.
-        if (EntityUsable(ped)) {
+        if (!playerMoving && EntityUsable(ped)) {
             const Vector3 crH = CAM::GET_GAMEPLAY_CAM_ROT(2);
             if (FiniteVec(crH)) ENTITY::SET_ENTITY_HEADING(ped, crH.z);
         }
@@ -2698,22 +2517,11 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
     }
     LogAimSample(ped, pad, havePad, ltAim, spraying, now);
 
-    // Hybrid free aim (AimGunMode=2): the wand prop rotates continuously toward the aim point while the ped keeps
-    // the pressure-washer clip animation. When aim is released the wand returns to its tuned rest rotation.
-    if (g_cfg.aimGunMode == 2 && EntityUsable(ped) && EntityUsable(g_wandObj)) {
-        if (ltAim || spraying) {
-            ApplyHybridWandAim(ped);
-        } else if (g_hybridWandInit) {
-            AttachWandRaw(ped, g_wandBoneIndex, MakeVec(g_cfg.wandOffX, g_cfg.wandOffY, g_cfg.wandOffZ), WandRotRad());
-            g_hybridWandInit = false;
-        }
-    }
-
     // ---- incremental aim-movement combining (step 2 of 12) -------------------------------------------------------
     // Step 1: aim_idle_jason. Step 2 (relax_idle_jason) removed per request; now adding aim_up_0_jason:
     // camera pitch above +15 deg -> aim_up_0_jason, otherwise aim_idle_jason. More clips added one by one.
-    if (g_cfg.useHoldAnim && g_cfg.aimGunMode != 1 && !g_simAimingActive) {
-        static float smoothElev = 0.0f;
+    if (g_cfg.useHoldAnim && !g_simAimingActive) {
+        static float smoothPitch = 0.0f;
         static bool wasAimHold = false;
         static ULONGLONG lastPoseSwitch = 0;
         if (ltAim || spraying) {
@@ -2721,107 +2529,49 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
             const Vector3 crA = CAM::GET_GAMEPLAY_CAM_ROT(2);
             const float pitchDeg = FiniteVec(crA) ? crA.x * 57.2957795f + g_aimPitchOffset : 0.0f;
             float yawDeg = 0.0f;
-            if (FiniteVec(crA) && EntityUsable(ped)) {
+            if (FiniteVec(crA) && EntityUsable(ped) && !playerMoving) {
                 float dy = crA.z - ENTITY::GET_ENTITY_HEADING(ped);
                 while (dy > 3.14159265f) dy -= 6.2831853f;
                 while (dy < -3.14159265f) dy += 6.2831853f;
                 yawDeg = dy * 57.2957795f;   // camera aim yaw relative to the body
             }
-            // Combined horizontal + vertical selection. The vertical level follows the ELEVATION OF THE AIM POINT on
-            // the car seen from the wand/hand (not raw camera pitch): roof ~ +8..+15 deg, hood/door ~ 0..-8,
-            // wheels ~ -18..-30, ground lower. That way the pose matches what you are actually aiming at, and the
-            // camera does not have to be swung to a special pitch (the car stays in view).
+            // Combined horizontal + vertical selection. The gameplay camera in third person always looks slightly
+            // down (measured about -56..-6 deg on this build, resting around -27), so absolute pitch thresholds at
+            // +24/+44 made the up poses unreachable and left the neutral stick in idle_down instead of the middle.
+            // The bands are therefore RELATIVE to AimPitchNeutralDeg: rel = smoothedCamPitch - neutral.
             //   rel <= -2*step -> down (aim_down_0)        | rel in -2*step..-step -> idle_down
             //   |rel| <= step  -> middle (aim_idle)        | rel in step..2*step  -> idle_up
             //   rel >= +2*step -> up (aim_up_0)
             // The right-stick X (or camera yaw relative to the body) picks the matching 45-degree diagonal clips;
             // pure left/right (vlevel 0) uses the 90-degree clips.
             const int stickX = havePad ? (int)pad.thumbRX : 0;
-            const float step = g_cfg.aimElevStepDeg > 0.5f ? g_cfg.aimElevStepDeg : 5.0f;
-            const float hyst = g_cfg.aimElevHysteresisDeg;
-            // Aim point on the car; elevation is measured from a FIXED chest-height point on the ped (never from the
-            // moving wand/hand - using the wand made the computed elevation change when the pose changed, which looped
-            // the pose selection back onto itself and made "aim directly" pick the up pose).
-            const Vector3 aimPoint = ComputeAimTargetPoint();
-            Vector3 chest = EntityUsable(ped) ? ENTITY::GET_ENTITY_COORDS(ped, TRUE) : MakeVec(0.0f, 0.0f, 0.0f);
-            chest.z += 1.20f;   // ped feet coords -> chest/shoulder height
-            float elevDeg = pitchDeg;   // fallback if geometry is unusable
-            {
-                const float dx = aimPoint.x - chest.x, dy = aimPoint.y - chest.y, dz = aimPoint.z - chest.z;
-                const float hd = std::sqrt(dx * dx + dy * dy);
-                if (FiniteVec(aimPoint) && FiniteVec(chest) && hd > 0.05f)
-                    elevDeg = std::atan2(dz, hd) * 57.2957795f + g_aimPitchOffset;
-            }
-            // vlevel / hdir = the chosen aim pose. Default (AimPoseManual=1): the pose is FIXED where you put it and
-            // only changes when you press D-pad Up/Down (vertical: -2..+2) or D-pad Left/Right (side toggle), or the
-            // Arrow keys on keyboard. The camera and the water aim stay free - moving the camera over the car no
-            // longer switches poses by itself, so the middle pose can be held as long as you want.
-            // AimPoseManual=0: automatic selection from the target elevation bands below (old behaviour).
+            const float step = g_cfg.aimPitchStepDeg > 0.5f ? g_cfg.aimPitchStepDeg : 6.0f;
+            const float hyst = g_cfg.aimPitchHysteresisDeg;
+            // vlevel / hdir persist for the whole aim hold: they only move ONE level at a time and only when rel clears
+            // the boundary by the hysteresis gap, so the pose never flickers on a limit and steps run down/up in order.
             static int vlevel = 0;
             static int hdir = 0;
-            static bool prevR3 = false, prevR3StickUp = false, prevR3StickDown = false, prevR3StickLeft = false, prevR3StickRight = false;
-            static bool r3MovedStick = false;
-            if (g_cfg.aimGunMode == 2) {
-                // Hybrid free aim: keep the pressure-washer hold clip fixed on the neutral aim pose; the wand prop
-                // itself tracks the crosshair (ApplyHybridWandAim). No pose buttons at all - the right stick simply
-                // moves the aim/camera freely.
-                vlevel = 0; hdir = 0;
-                if (!wasAimHold) { wasAimHold = true; smoothElev = elevDeg; }
-            } else if (g_cfg.aimPoseManual) {
-                // R3 (right thumbstick click) moves the aim pose instead of B/X:
-                //   R3 click (no stick movement)        = cycle vertical pose up (middle -> idle_up -> up -> down -> idle_down -> middle)
-                //   hold R3 + right stick up / down      = step the vertical pose up / down
-                //   hold R3 + right stick left / right   = toggle the left / right side pose
-                // While R3 is held the camera look (control actions 1/2) is blocked so the stick only moves the pose.
-                const bool r3Down = havePad && (pad.buttons & XINPUT_GAMEPAD_RIGHT_THUMB) != 0;
-                const int stickY = havePad ? (int)pad.thumbRY : 0;
-                const int stickX = havePad ? (int)pad.thumbRX : 0;
-                if (r3Down) {
-                    PAD::DISABLE_CONTROL_ACTION(0, 1, TRUE);   // INPUT_LOOK_LR
-                    PAD::DISABLE_CONTROL_ACTION(0, 2, TRUE);   // INPUT_LOOK_UD
-                    const bool sUp = stickY > 12000, sDown = stickY < -12000;
-                    const bool sLeft = stickX < -12000, sRight = stickX > 12000;
-                    if (sUp && !prevR3StickUp) { if (vlevel < 2) vlevel += 1; r3MovedStick = true; }
-                    if (sDown && !prevR3StickDown) { if (vlevel > -2) vlevel -= 1; r3MovedStick = true; }
-                    if (sLeft && !prevR3StickLeft) { hdir = (hdir == -1) ? 0 : -1; r3MovedStick = true; }
-                    if (sRight && !prevR3StickRight) { hdir = (hdir == 1) ? 0 : 1; r3MovedStick = true; }
-                    prevR3StickUp = sUp; prevR3StickDown = sDown; prevR3StickLeft = sLeft; prevR3StickRight = sRight;
-                } else {
-                    prevR3StickUp = prevR3StickDown = prevR3StickLeft = prevR3StickRight = false;
-                    if (prevR3 && !r3MovedStick) {
-                        // plain R3 click: next vertical pose up, wrapping from up (+2) round to down (-2)
-                        vlevel = (vlevel >= 2) ? -2 : vlevel + 1;
-                    }
-                    r3MovedStick = false;
-                }
-                prevR3 = r3Down;
-                // keyboard fallback (arrow keys / PgUp-PgDn), B/X removed
-                if (focus && (KeyDown(VK_UP) || KeyDown(VK_PRIOR))) { static bool pk = false; const bool k = KeyDown(VK_UP) || KeyDown(VK_PRIOR); if (k && !pk && vlevel < 2) vlevel += 1; pk = k; }
-                if (focus && (KeyDown(VK_DOWN) || KeyDown(VK_NEXT))) { static bool pk2 = false; const bool k2 = KeyDown(VK_DOWN) || KeyDown(VK_NEXT); if (k2 && !pk2 && vlevel > -2) vlevel -= 1; pk2 = k2; }
-                if (!wasAimHold) { wasAimHold = true; smoothElev = elevDeg; }
-            } else if (!wasAimHold) {
+            if (!wasAimHold) {
                 wasAimHold = true;
-                smoothElev = elevDeg;
+                smoothPitch = pitchDeg;
                 hdir = 0;
-                const float rel0 = elevDeg - g_cfg.aimElevNeutralDeg;
+                const float rel0 = pitchDeg - g_cfg.aimPitchNeutralDeg;
                 vlevel = rel0 > 2.0f * step ? 2 : (rel0 > step ? 1 : (rel0 < -2.0f * step ? -2 : (rel0 < -step ? -1 : 0)));
             }
-            smoothElev += (elevDeg - smoothElev) * 0.12f;
-            const float rel = smoothElev - g_cfg.aimElevNeutralDeg;
-            if (!g_cfg.aimPoseManual && g_cfg.aimGunMode != 2) {
-                const float upB[5] = { -2.0f * step, -step, step, 2.0f * step, 1e9f };    // boundary above level -2..+2
-                const float downB[5] = { -1e9f, -2.0f * step, -step, step, 2.0f * step }; // boundary below level -2..+2
-                const int vi = vlevel + 2;
-                if (vlevel < 2 && rel > upB[vi] + hyst) vlevel += 1;
-                else if (vlevel > -2 && rel < downB[vi] - hyst) vlevel -= 1;
-                // horizontal hint with its own hysteresis: enter at |stickX| > 11000 / |yaw| > 28 deg, release below 6000 / 14 deg
-                const bool strongR = yawDeg > 28.0f || stickX > 11000;
-                const bool strongL = yawDeg < -28.0f || stickX < -11000;
-                if (strongR) hdir = 1;
-                else if (strongL) hdir = -1;
-                else if (hdir > 0 && yawDeg < 14.0f && stickX < 6000) hdir = 0;
-                else if (hdir < 0 && yawDeg > -14.0f && stickX > -6000) hdir = 0;
-            }
+            smoothPitch += (pitchDeg - smoothPitch) * 0.12f;
+            const float rel = smoothPitch - g_cfg.aimPitchNeutralDeg;
+            const float upB[5] = { -2.0f * step, -step, step, 2.0f * step, 1e9f };    // boundary above level -2..+2
+            const float downB[5] = { -1e9f, -2.0f * step, -step, step, 2.0f * step }; // boundary below level -2..+2
+            const int vi = vlevel + 2;
+            if (vlevel < 2 && rel > upB[vi] + hyst) vlevel += 1;
+            else if (vlevel > -2 && rel < downB[vi] - hyst) vlevel -= 1;
+            // horizontal hint with its own hysteresis: enter at |stickX| > 11000 / |yaw| > 28 deg, release below 6000 / 14 deg
+            const bool strongR = yawDeg > 28.0f || stickX > 11000;
+            const bool strongL = yawDeg < -28.0f || stickX < -11000;
+            if (strongR) hdir = 1;
+            else if (strongL) hdir = -1;
+            else if (hdir > 0 && yawDeg < 14.0f && stickX < 6000) hdir = 0;
+            else if (hdir < 0 && yawDeg > -14.0f && stickX > -6000) hdir = 0;
             const std::string* clipP = &g_cfg.aimClipIdle;
             if (vlevel == 2) clipP = hdir < 0 ? &g_cfg.aimClipUpLeft : (hdir > 0 ? &g_cfg.aimClipUpRight : &g_cfg.aimClipUp);
             else if (vlevel == 1) clipP = hdir < 0 ? &g_cfg.aimClipIdleUpLeft : (hdir > 0 ? &g_cfg.aimClipIdleUpRight : &g_cfg.aimClipIdleUp);
@@ -2844,14 +2594,12 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
                 g_cfg.holdAnimClip = clip;
                 lastPoseSwitch = now;
                 {
-                    char kl[480];
+                    char kl[420];
                     std::snprintf(kl, sizeof(kl),
-                        "SelfCarWash: aim clip -> %s (vlevel=%+d hdir=%+d %s %s blend=%.2fs elev=%.1f rel=%+.1f neutral=%.1f step=%.1f hyst=%.1f smoothElev=%.1f camPitch=%.1f target=(%.2f, %.2f, %.2f) stickX=%d)",
-                        clip.c_str(), vlevel, hdir, g_cfg.aimGunMode == 2 ? "hybrid" : (g_cfg.aimPoseManual ? "manual" : "auto"),
-                        switchOverOld ? "blend-over-old" : "first-pose",
+                        "SelfCarWash: aim clip -> %s (vlevel=%+d hdir=%+d %s blend=%.2fs camPitch=%.1f rel=%+.1f neutral=%.1f step=%.1f hyst=%.1f smoothPitch=%.1f stickX=%d)",
+                        clip.c_str(), vlevel, hdir, switchOverOld ? "blend-over-old" : "first-pose",
                         switchOverOld ? g_cfg.aimBlendSec : 0.125f,
-                        elevDeg, rel, g_cfg.aimElevNeutralDeg, step, hyst, smoothElev, pitchDeg,
-                        aimPoint.x, aimPoint.y, aimPoint.z, stickX);
+                        pitchDeg, rel, g_cfg.aimPitchNeutralDeg, step, hyst, smoothPitch, stickX);
                     logLine(kl);
                 }
                 PlayHoldAnim(ped, switchOverOld ? "aim-blend" : "aim-pose", !switchOverOld);
@@ -2913,8 +2661,6 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
         drawRect(cx - 0.0026f, cy - 0.013f, 0.0052f, 0.026f, 0x000000C0u);
         drawRect(cx - 0.011f, cy - 0.0013f, 0.022f, 0.0026f, 0xFFFFFFFFu);
         drawRect(cx - 0.0013f, cy - 0.011f, 0.0026f, 0.022f, 0xFFFFFFFFu);
-        if (g_cfg.aimPoseManual && !g_cfg.aimGunMode)
-            drawText("Aim pose: hold R3 + Right Stick (Up/Down = level, Left/Right = side)  |  R3 click = next level", 0.5f, 0.952f, 0.014f, 0xFFFFFFC0u, 1);
     }
 }
 
