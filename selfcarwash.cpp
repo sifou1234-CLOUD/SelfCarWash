@@ -248,11 +248,18 @@ static bool EntityUsable(Entity e) {
     return e.valid() && ENTITY::DOES_ENTITY_EXIST(e) != FALSE;
 }
 
-// Player-owned / registered vehicles: a vehicle the player stole reports IS_VEHICLE_STOLEN = true; the player's own
-// cars (garage/stored/registered vehicles, including the current personal car) report false.
+// Player-owned / registered vehicles. IS_VEHICLE_STOLEN alone is not enough (it flips on the same car), so the
+// ownership check also uses the game's "parked and unclaimed" flag: an ambient / not owned car is unclaimed, while a
+// car that is yours (registered / kept, taken from your garage) is claimed. Unclaimed cars are refused.
+// Natives from the 1.0.2.1 map (no wrappers in this SDK's natives.h):
+//   VEHICLE::_GET_IS_VEHICLE_PARKED              0x37092468DD860B52  (vehicle) -> bool
+//   VEHICLE::_GET_IS_VEHICLE_PARKED_AND_UNCLAIMED 0x55884961C95B8932 (vehicle) -> bool
 static bool IsRegisteredOwnedVehicle(Entity veh) {
     if (!EntityUsable(veh)) return false;
-    return VEHICLE::IS_VEHICLE_STOLEN(veh) == FALSE;
+    const bool stolen = VEHICLE::IS_VEHICLE_STOLEN(veh) != FALSE;
+    const bool parked = vh::invoke<BOOL>(0x37092468DD860B52ull, veh) != FALSE;
+    const bool unclaimed = vh::invoke<BOOL>(0x55884961C95B8932ull, veh) != FALSE;
+    return !stolen && !unclaimed;
 }
 
 // Real current vehicle dirt (0 = clean .. 1 = fully dirty; the native exists in the 1.0.2.1 table even though it has
@@ -2928,8 +2935,10 @@ static void ScriptMain() {
                     if (!(lastDenied == g_lastVehicle)) {
                         lastDenied = g_lastVehicle;
                         char dl[280];
-                        std::snprintf(dl, sizeof(dl), "SelfCarWash: near last vehicle 0x%016llX but it is not registered/owned (IS_VEHICLE_STOLEN=%d) - no washer prompt",
-                                      (unsigned long long)g_lastVehicle.a, (int)(VEHICLE::IS_VEHICLE_STOLEN(g_lastVehicle) != FALSE));
+                        std::snprintf(dl, sizeof(dl), "SelfCarWash: near last vehicle 0x%016llX but it is not registered/owned (stolen=%d parked=%d unclaimed=%d) - no washer prompt",
+                                      (unsigned long long)g_lastVehicle.a, (int)(VEHICLE::IS_VEHICLE_STOLEN(g_lastVehicle) != FALSE),
+                                      (int)(vh::invoke<BOOL>(0x37092468DD860B52ull, g_lastVehicle) != FALSE),
+                                      (int)(vh::invoke<BOOL>(0x55884961C95B8932ull, g_lastVehicle) != FALSE));
                         logLine(dl);
                     }
                 }
