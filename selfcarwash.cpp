@@ -64,6 +64,7 @@ static const WasherModelEntry kWasherModels[] = {
 // ---- streamable standalone hose / cable prop models (prop_am_* in the CD pack image) ----
 struct CableModelEntry { const char* name; uint64_t key; };
 static const CableModelEntry kCableModels[] = {
+    { "int_grg_13_gfa_vi_01_cable",        0x3D4F4D51EA7A0756ull },
     { "prop_am_garden_hose_01a",            0xF05329027E0974C5ull },
     { "prop_am_garden_hose_02a",            0xFF8DDD2EFF7CB461ull },
     { "prop_am_garden_hose_03a",            0x1FA413CBC3F24CD8ull },
@@ -107,7 +108,7 @@ struct Config {
     float sprayDistance = 8.0f;   // max metres from the car that the spray reaches
     float dirtPerSecond = 12.0f;  // dirt percent removed per second of spraying (100 -> 0)
     uint64_t wandKey = 0x50005B90BC678D81ull;
-    uint64_t cableKey = 0xF05329027E0974C5ull;   // prop_am_garden_hose_01a (CableModel in INI)
+    uint64_t cableKey = 0x3D4F4D51EA7A0756ull;   // int_grg_13_gfa_vi_01_cable (CableModel in INI)
     // GTA VI skeleton bones are 32-bit joaat tags (NOT GTA V 16-bit ids): SKEL_R_Hand = 0xB35ABA83.
     uint32_t wandBone = 0xB35ABA83u;   // SKEL_R_Hand (original tuned placement; IK moves both hands)
     float wandOffX = 0.120f, wandOffY = 0.000f, wandOffZ = -0.080f;   // LOCKED-IN tuned attach offset (hand bone)
@@ -177,7 +178,7 @@ static uint64_t g_trunkWasherModel = 0;
 static Entity g_cableObj{};                     // streamable hose / cable prop replacing the drawn overlay line
 static uint64_t g_cableModelUsed = 0;
 static void RemoveCableProp();
-static bool EnsureCableProp(Entity machine);
+static bool EnsureCableProp(Entity machine, Entity wand);
 static const uint64_t kTrunkWasherModelKey = 0x2F30DF7852041464ull;  // prop_am_pressurewasher_electric_01a (64-bit key from OpenSix)
 static bool g_holdingWand = false;
 static float g_dirtLevel = 100.0f;  // tracked vehicle dirt level 100 (dirty) -> 0 (clean)
@@ -385,7 +386,7 @@ static void EnsureIniTemplate() {
         "; CarRadius = metres from your last driven vehicle to take the washer from the trunk (default 3.5).\r\n"
         "; SprayDistance = max metres from the vehicle that the spray reaches (default 8).\r\n"
         "; DirtPerSecond = dirt percent removed per second of spraying (default 12 -> about 8 seconds from dirty to spotless).\r\n"
-        "; CableModel = streamable hose/cable prop put beside the ground washer (default prop_am_garden_hose_01a).\r\n"
+        "; CableModel = real cable prop running from the washer machine to the sprayer (default int_grg_13_gfa_vi_01_cable).\r\n"
         ";             Built-in: prop_am_garden_hose_01a/02a/03a/05a, prop_am_gaspump_hose_01a, prop_am_battery_cable_01a,\r\n"
         ";             prop_am_drydock_hoses_01a, prop_am_ped_hose_01a, prop_am_tool_cableroll_01a/01b, prop_am_cablespool_01a.\r\n"
         "; WandModel = prop model used for the hand-held pressure washer wand (name or 0x key). Built-in models:\r\n"
@@ -461,7 +462,7 @@ static void EnsureIniTemplate() {
         "CarRadius=3.5\r\n"
         "SprayDistance=8.0\r\n"
         "DirtPerSecond=12.0\r\n"
-        "CableModel=prop_am_garden_hose_01a\r\n"
+        "CableModel=int_grg_13_gfa_vi_01_cable\r\n"
         "WandModel=prop_am_ped_pressurewasher_wand_anim_01a\r\n"
         "WandBone=0xB35ABA83\r\n"
         "WandOffsetX=0.120\r\n"
@@ -656,7 +657,7 @@ static void LoadConfig() {
         g_cfg.wandKey = ResolveWandModel(wm);
     }
     {
-        std::string cm = WToUtf8(ReadIniStr(L"CableModel", L"prop_am_garden_hose_01a"));
+        std::string cm = WToUtf8(ReadIniStr(L"CableModel", L"int_grg_13_gfa_vi_01_cable"));
         size_t a = 0, b = cm.size();
         while (a < b && (cm[a] == ' ' || cm[a] == '\t')) ++a;
         while (b > a && (cm[b - 1] == ' ' || cm[b - 1] == '\t')) --b;
@@ -1983,9 +1984,38 @@ static void DrawCableOverlay(Entity machine, Entity wand) {
     }
 }
 
-// Real cable prop: spawns a streamable standalone hose/cable model (CableModel in INI, default
-// prop_am_garden_hose_01a) beside the ground washer machine while the wand is out. If CHOSEN / fallbacks do not load
-// or spawn, EnsureCableProp returns false and the caller keeps drawing the old overlay line instead.
+// Real cable prop (levels/... zdr registered via mods/stream): connects the ground washer machine to the held
+// sprayer/wand. When loaded, the cable model is positioned every frame from the machine top toward the wand, with its
+// long local axis (Y, bounds +-1.05 = 2.10 m) aligned along that line. If the model cannot be loaded the old drawn
+// overlay line is used as fallback. Configure with CableModel= in the INI.
+struct CQ4 { float x, y, z, w; };
+static CQ4 CQNorm(CQ4 q) {
+    const float l = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+    if (l < 1e-8f) return CQ4{0.0f, 0.0f, 0.0f, 1.0f};
+    q.x /= l; q.y /= l; q.z /= l; q.w /= l; return q;
+}
+static CQ4 CQMul(CQ4 a, CQ4 b) {
+    return CQ4{
+        a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+        a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z };
+}
+static CQ4 CQFromAxisAngle(float ax, float ay, float az, float ang) {
+    const float sn = std::sin(ang * 0.5f);
+    return CQ4{ax * sn, ay * sn, az * sn, std::cos(ang * 0.5f)};
+}
+static Vector3 CEulerYXZFromQ(CQ4 q) {
+    q = CQNorm(q);
+    const float m02 = 2.0f * (q.x * q.z + q.y * q.w);
+    const float m10 = 2.0f * (q.x * q.y + q.z * q.w);
+    const float m11 = 1.0f - 2.0f * (q.x * q.x + q.z * q.z);
+    const float m12 = 2.0f * (q.y * q.z - q.x * q.w);
+    const float m22 = 1.0f - 2.0f * (q.x * q.x + q.y * q.y);
+    float sx = -m12; if (sx > 1.0f) sx = 1.0f; if (sx < -1.0f) sx = -1.0f;
+    return MakeVec(std::asin(sx), std::atan2(m02, m22), std::atan2(m10, m11));
+}
+
 static void RemoveCableProp() {
     if (EntityUsable(g_cableObj)) {
         Object o = g_cableObj;
@@ -2000,59 +2030,80 @@ static void RemoveCableProp() {
     }
 }
 
-static bool EnsureCableProp(Entity machine) {
+static void UpdateCableBetween(Entity machine, Entity wand) {
+    if (!EntityUsable(g_cableObj) || !EntityUsable(machine)) return;
+    const Vector3 mc = ENTITY::GET_ENTITY_COORDS(machine, TRUE);
+    const Vector3 wc = EntityUsable(wand) ? ENTITY::GET_ENTITY_COORDS(wand, TRUE) : mc;
+    if (!FiniteVec(mc) || !FiniteVec(wc)) return;
+    // start at the top of the machine where the hose comes out; aim at the wand
+    const Vector3 p0 = MakeVec(mc.x, mc.y, mc.z + 0.55f);
+    Vector3 d = MakeVec(wc.x - p0.x, wc.y - p0.y, wc.z - p0.z);
+    const float dist = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+    if (dist < 0.05f) return;
+    d.x /= dist; d.y /= dist; d.z /= dist;
+    const float cableLen = 2.10f;   // from the zdr bounds (y: -1.050 .. +1.050)
+    const float span = dist < cableLen ? dist : cableLen;
+    const float mid = span * 0.5f;
+    const Vector3 pos = MakeVec(p0.x + d.x * mid, p0.y + d.y * mid, p0.z + d.z * mid);
+    ENTITY::SET_ENTITY_COORDS(g_cableObj, pos, FALSE, FALSE, FALSE, TRUE, 0.0f);
+    // rotation taking local +Y (the cable's long axis) onto d, in YXZ Euler radians order 2
+    CQ4 q{0.0f, 0.0f, 0.0f, 1.0f};
+    const float dot = d.y;
+    if (dot < 0.99999f) {
+        if (dot < -0.9999f) {
+            q = CQFromAxisAngle(1.0f, 0.0f, 0.0f, 3.14159265f);
+        } else {
+            // axis = normalize(cross((0,1,0), d)) = normalize((d.z, 0, -d.x))
+            const float ax = d.z, ay = 0.0f, az = -d.x;
+            const float al = std::sqrt(ax * ax + az * az);
+            float dt = dot; if (dt > 1.0f) dt = 1.0f; if (dt < -1.0f) dt = -1.0f;
+            q = CQFromAxisAngle(ax / al, ay, az / al, std::acos(dt));
+        }
+    }
+    const Vector3 euler = CEulerYXZFromQ(q);
+    ENTITY::SET_ENTITY_ROTATION(g_cableObj, euler, 2, TRUE);
+}
+
+static bool EnsureCableProp(Entity machine, Entity wand) {
     if (!EntityUsable(machine)) return false;
-    const Vector3 mp = ENTITY::GET_ENTITY_COORDS(machine, TRUE);
-    if (!FiniteVec(mp)) return false;
-    // place beside the machine (to its right, on the ground)
-    Vector3 fwd = ENTITY::GET_ENTITY_FORWARD_VECTOR(machine);
-    if (!FiniteVec(fwd) || (fwd.x == 0.0f && fwd.y == 0.0f)) fwd = MakeVec(0.0f, 1.0f, 0.0f);
-    const Vector3 pos = MakeVec(mp.x + fwd.y * 0.55f, mp.y - fwd.x * 0.55f, mp.z + 0.02f);
     if (EntityUsable(g_cableObj)) {
-        ENTITY::SET_ENTITY_COORDS(g_cableObj, pos, FALSE, FALSE, FALSE, TRUE, 0.0f);
-        ENTITY::SET_ENTITY_HEADING(g_cableObj, ENTITY::GET_ENTITY_HEADING(machine));
+        UpdateCableBetween(machine, wand);
         return true;
     }
     static ULONGLONG lastFail = 0;
     const ULONGLONG now = GetTickCount64();
     if (lastFail != 0 && now - lastFail < 2000) return false;
-    // candidate order: configured CableModel first, then every known streamable hose/cable model
-    uint64_t cands[1 + sizeof(kCableModels) / sizeof(kCableModels[0])] = {};
-    int nc = 0;
-    cands[nc++] = g_cfg.cableKey;
-    for (const auto& m : kCableModels) {
-        bool dup = false;
-        for (int i = 0; i < nc; ++i) if (cands[i] == m.key) { dup = true; break; }
-        if (!dup) cands[nc++] = m.key;
-    }
-    for (int i = 0; i < nc; ++i) {
-        const uint64_t key = cands[i];
-        vh::invoke<void>(0x9DB903CF05D701C5ull, key, (BOOL)TRUE);   // REQUEST_MODEL
-        const ULONGLONG t0 = GetTickCount64();
-        while (GetTickCount64() - t0 < 400 && vh::invoke<BOOL>(0x622A2E49ED7C4747ull, key) == FALSE) WAIT(10);
-        const bool loaded = vh::invoke<BOOL>(0x622A2E49ED7C4747ull, key) != FALSE;
-        if (!loaded) continue;
+    const uint64_t key = g_cfg.cableKey;
+    vh::invoke<void>(0x9DB903CF05D701C5ull, key, (BOOL)TRUE);   // REQUEST_MODEL
+    const ULONGLONG t0 = GetTickCount64();
+    while (GetTickCount64() - t0 < 600 && vh::invoke<BOOL>(0x622A2E49ED7C4747ull, key) == FALSE) WAIT(10);
+    const bool loaded = vh::invoke<BOOL>(0x622A2E49ED7C4747ull, key) != FALSE;
+    char l[320];
+    if (loaded) {
+        const Vector3 mp = ENTITY::GET_ENTITY_COORDS(machine, TRUE);
+        const Vector3 pos = MakeVec(mp.x, mp.y, mp.z + 0.55f);
         Object o{};
         const bool spawned = spawnObject(key, pos, &o) != FALSE && o.valid() && ENTITY::DOES_ENTITY_EXIST(o) != FALSE;
-        char l[360];
-        std::snprintf(l, sizeof(l),
-            "SelfCarWash: cable prop %s (0x%016llX) modelLoaded=%d spawned=%d pos=(%.2f, %.2f, %.2f)",
-            CableModelName(key), (unsigned long long)key, loaded ? 1 : 0, spawned ? 1 : 0, pos.x, pos.y, pos.z);
+        std::snprintf(l, sizeof(l), "SelfCarWash: cable prop %s (0x%016llX) modelLoaded=1 spawned=%d (machine-to-wand cable)",
+                      CableModelName(key), (unsigned long long)key, spawned ? 1 : 0);
         logLine(l);
         if (spawned) {
-            ENTITY::SET_ENTITY_HEADING(o, ENTITY::GET_ENTITY_HEADING(machine));
             ENTITY::SET_ENTITY_COLLISION(o, FALSE, FALSE, FALSE);
             ENTITY::SET_ENTITY_DYNAMIC(o, FALSE);
             ENTITY::SET_ENTITY_HAS_GRAVITY(o, FALSE);
             g_cableObj = o;
             g_cableModelUsed = key;
             lastFail = 0;
+            UpdateCableBetween(machine, wand);
             return true;
         }
         vh::invoke<void>(0xD742B065B5269106ull, key);
+    } else {
+        std::snprintf(l, sizeof(l), "SelfCarWash: cable prop %s (0x%016llX) modelLoaded=0 (keeping drawn cable line until it loads)",
+                      CableModelName(key), (unsigned long long)key);
+        logLine(l);
     }
     lastFail = now;
-    logLine("SelfCarWash: cable prop: no hose/cable model could be loaded/spawned; keeping the drawn cable line");
     return false;
 }
 
@@ -2782,7 +2833,7 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
     }
 
     if (g_holdingWand && EntityUsable(g_trunkWasher)) {
-        if (!EnsureCableProp(g_trunkWasher)) DrawCableOverlay(g_trunkWasher, g_wandObj);
+        if (!EnsureCableProp(g_trunkWasher, g_wandObj)) DrawCableOverlay(g_trunkWasher, g_wandObj);
     }
     const float cleanliness = 100.0f - g_dirtLevel;
     DrawCleanlinessHud(cleanliness, spraying, g_dirtLevel <= 0.05f);
