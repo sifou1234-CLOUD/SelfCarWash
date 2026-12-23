@@ -1996,38 +1996,49 @@ static void DrawRingArc(float cx, float cy, float rY, float t0, float t1, float 
     drawLine(px, py, x, y, thicknessY, col);
 }
 
+// Outlined text like the game's native prompt style: black outline (8-direction offset copies) + white glyphs,
+// bold condensed Bahnschrift (ViceHook font 2). size/align as drawText.
+static void DrawOutlinedText(const char* txt, float x, float y, float size, uint32_t fill, int align, int font) {
+    const float ox = 0.0014f, oy = 0.0022f;
+    for (int dy = -1; dy <= 1; ++dy)
+        for (int dx = -1; dx <= 1; ++dx)
+            if (dx || dy) drawTextFont(txt, x + dx * ox, y + dy * oy, size, 0x000000F0u, align, font);
+    drawTextFont(txt, x, y, size, fill, align, font);
+}
+
+// GTA VI native-style hold prompt, small at the right bottom: white circular badge with black outline + black
+// key glyph (E on keyboard / A on controller), bold condensed white ALL-CAPS label with a black outline, no pill
+// background. Hold progress draws as a white arc on the badge's black outline ring (clockwise from the top).
 static void DrawVIHoldPrompt(const char* label, float progress, bool pulse, char badge = 'A') {
     if (progress < 0.0f) progress = 0.0f;
     if (progress > 1.0f) progress = 1.0f;
-    const float cy = 0.885f;                      // bottom-right, above the HUD location text
-    const float rightX = 0.975f;
-    const float textSize = 0.024f;
-    float textW = MeasureTextW(label, textSize);
-    if (!(textW > 0.0f)) textW = 0.22f;
-    const float padX = 0.016f, padY = 0.016f;
-    const float badgeR = 0.024f * (pulse ? 1.18f : 1.0f);
+    const float cy = 0.935f;                         // small, right bottom
+    const float rightX = 0.985f;
+    const float textSize = 0.021f;
+    char up[160] = {};
+    size_t n = 0;
+    for (; label && label[n] && n + 1 < sizeof(up); ++n) up[n] = (char)toupper((unsigned char)label[n]);
+    up[n] = 0;
+    float textW = MeasureTextW(up, textSize) * (textSize > 0.0f ? 1.0f : 1.0f);
+    if (!(textW > 0.0f)) textW = 0.16f;
+    if (textW > 0.55f) textW = 0.55f;
+    const float badgeR = 0.019f * (pulse ? 1.12f : 1.0f);
     const float badgeRX = badgeR / kPromptAspect;
-    const float gap = 0.014f;
-    const float pillH = 0.078f;
-    const float pillW = padX + badgeRX * 2.0f + gap + textW + padX;
-    const float x0 = rightX - pillW, y0 = cy - pillH * 0.5f;
+    const float gap = 0.011f;
+    const float totalW = badgeRX * 2.0f + gap + textW;
+    const float x0 = rightX - totalW;
+    const float bx = x0 + badgeRX;
 
-    // pill: dark semi-transparent rounded capsule (rgb 15,18,22 alpha 0.78)
-    const uint32_t pillCol = 0x0F1216C7u;
-    drawRect(x0 + badgeRX, y0, pillW - badgeRX * 2.0f, pillH, pillCol);
-    DrawFilledCircle(x0 + badgeRX, cy, pillH * 0.5f, pillCol);
-    DrawFilledCircle(x0 + pillW - badgeRX, cy, pillH * 0.5f, pillCol);
-
-    // badge circle + radial progress ring (white, clockwise from top)
-    const float bx = x0 + padX + badgeRX;
-    DrawFilledCircle(bx, cy, badgeR, 0x070A0FE0u);
-    DrawRingArc(bx, cy, badgeR * 1.32f, 0.0f, 6.2831853f, 0.0025f, 0xFFFFFF26u);   // faint track
-    if (progress > 0.001f) DrawRingArc(bx, cy, badgeR * 1.32f, -1.5707963f, -1.5707963f + 6.2831853f * progress, 0.0032f, 0xFFFFFFFFu);
+    // badge: black outline disc, white disc, black key letter
+    DrawFilledCircle(bx, cy, badgeR + 0.0030f, 0x000000FFu);
+    DrawFilledCircle(bx, cy, badgeR, 0xFFFFFFFFu);
+    // progress arc on the outline ring (white, clockwise from the top)
+    if (progress > 0.001f) DrawRingArc(bx, cy, badgeR + 0.0030f, -1.5707963f, -1.5707963f + 6.2831853f * progress, 0.0038f, 0xFFFFFFFFu);
     const char badgeTxt[2] = { badge, 0 };
-    drawText(badgeTxt, bx, cy - 0.014f, 0.030f, 0xFFFFFFFFu, 1);
+    drawTextFont(badgeTxt, bx, cy - badgeR * 0.72f, badgeR * 1.65f, 0x000000FFu, 1, 2);
 
-    // label
-    drawText(label, x0 + padX + badgeRX * 2.0f + gap, cy - 0.011f, textSize, 0xFFFFFFFFu, 0);
+    // label: white outlined bold condensed caps, vertically centered on the badge
+    DrawOutlinedText(up, x0 + badgeRX * 2.0f + gap, cy - textSize * 0.62f, textSize, 0xFFFFFFFFu, 0, 2);
 }
 
 static void DrawPrompt(const char* text, float progress, const char* sub) {
