@@ -115,8 +115,8 @@ struct Config {
     std::string aimClipIdleUpRight = "aim_idle_up_right_45_jason";
     std::string aimClipIdleDownLeft = "aim_idle_down_left_45_jason";
     std::string aimClipIdleDownRight = "aim_idle_down_right_45_jason";
-    float aimElevNeutralDeg = 0.0f;    // target elevation (deg) treated as level / middle aim
-    float aimElevStepDeg = 7.0f;       // elevation width (deg) of each band around neutral
+    float aimElevNeutralDeg = -2.0f;   // target elevation (deg) treated as level / middle aim (slight upward bias)
+    float aimElevStepDeg = 5.0f;       // elevation width (deg) of each band around neutral
     float aimElevHysteresisDeg = 2.0f; // extra elevation beyond a band boundary needed to step to the next level
     float aimBlendSec = 0.40f;          // cross-fade time (seconds) when switching aim pose clips
     int aimSwitchCooldownMs = 200;      // minimum time between pose clip switches so blends are not cut off
@@ -388,8 +388,8 @@ static void EnsureIniTemplate() {
         ";   Right stick left/right while aiming picks the matching 45-degree diagonal clip; pure left/right in\r\n"
         ";   the middle band uses AimClipLeft / AimClipRight (90 degree clips).\r\n"
         ";   F5 while holding the wand cycles all 19 boat-minigame clips so you can preview/tune them live.\r\n"
-        "; AimElevNeutralDeg = target elevation (deg) treated as level / middle aim (default 0).\r\n"
-        "; AimElevStepDeg = elevation width (deg) of each band around neutral (default 7).\r\n"
+        "; AimElevNeutralDeg = target elevation (deg) treated as level / middle aim (default -2, slight upward bias).\r\n"
+        "; AimElevStepDeg = elevation width (deg) of each band around neutral (default 5).\r\n"
         "; AimElevHysteresisDeg = extra elevation (deg) beyond a band boundary before stepping to the next level (default 2).\r\n"
         "; AimBlendSec = cross-fade time (seconds) when the pose switches to another clip (default 0.40).\r\n"
         "; AimSwitchCooldownMs = minimum milliseconds between pose clip switches so a blend is never cut off (default 200).\r\n"
@@ -451,8 +451,8 @@ static void EnsureIniTemplate() {
         "HoldAnimMovement=1\r\n"
         "HoldAnimDict=ambient@scenarios@prop@pressurewasher@wall@male_a@average@base\r\n"
         "HoldAnimClip=base\r\n"
-        "AimElevNeutralDeg=0.0\r\n"
-        "AimElevStepDeg=7.0\r\n"
+        "AimElevNeutralDeg=-2.0\r\n"
+        "AimElevStepDeg=5.0\r\n"
         "AimElevHysteresisDeg=2.0\r\n"
         "AimBlendSec=0.40\r\n"
         "AimSwitchCooldownMs=200\r\n"
@@ -590,8 +590,8 @@ static void LoadConfig() {
     g_cfg.aimClipIdleUpRight = ReadIniClip(L"AimClipIdleUpRight", "aim_idle_up_right_45_jason");
     g_cfg.aimClipIdleDownLeft = ReadIniClip(L"AimClipIdleDownLeft", "aim_idle_down_left_45_jason");
     g_cfg.aimClipIdleDownRight = ReadIniClip(L"AimClipIdleDownRight", "aim_idle_down_right_45_jason");
-    g_cfg.aimElevNeutralDeg = ReadIniFloat(L"AimElevNeutralDeg", 0.0f, -90.0f, 90.0f);
-    g_cfg.aimElevStepDeg = ReadIniFloat(L"AimElevStepDeg", 7.0f, 1.0f, 45.0f);
+    g_cfg.aimElevNeutralDeg = ReadIniFloat(L"AimElevNeutralDeg", -2.0f, -90.0f, 90.0f);
+    g_cfg.aimElevStepDeg = ReadIniFloat(L"AimElevStepDeg", 5.0f, 1.0f, 45.0f);
     g_cfg.aimElevHysteresisDeg = ReadIniFloat(L"AimElevHysteresisDeg", 2.0f, 0.0f, 15.0f);
     g_cfg.aimBlendSec = ReadIniFloat(L"AimBlendSec", 0.40f, 0.05f, 2.0f);
     g_cfg.aimSwitchCooldownMs = ReadIniInt(L"AimSwitchCooldownMs", 200, 0, 2000);
@@ -1098,9 +1098,10 @@ static Vector3 ComputeCameraForwardRaw() {
     return MakeVec(-std::sin(rz) * std::cos(rx), std::cos(rz) * std::cos(rx), std::sin(rx));
 }
 
-// Point on the wash vehicle that the gameplay camera is pointing at: the camera look ray intersected with a sphere
-// around the vehicle (center ~mid body, radius 2.4 m), or the ray's closest approach to the car if the ray misses.
-// Fallback (no vehicle): the point 10 m along the camera ray.
+// Point on the wash vehicle that the gameplay camera is pointing at: the point on the camera look ray closest to
+// the vehicle centre (camera ray projected onto the car). Aiming at the roof puts this point near roof height,
+// aiming at the wheels near wheel height. It is evaluated once per frame from the camera ray only (no feedback from
+// the pose or the moving wand). Fallback (no vehicle): the point 10 m along the camera ray.
 static Vector3 ComputeAimTargetPoint() {
     const Vector3 f = ComputeCameraForwardRaw();
     const Vector3 cam = CAM::GET_GAMEPLAY_CAM_COORD();
@@ -1110,16 +1111,13 @@ static Vector3 ComputeAimTargetPoint() {
     if (!EntityUsable(veh)) return fallback;
     const Vector3 vc = ENTITY::GET_ENTITY_COORDS(veh, TRUE);
     if (!FiniteVec(vc)) return fallback;
-    const Vector3 center = MakeVec(vc.x, vc.y, vc.z + 0.75f);
+    const Vector3 center = MakeVec(vc.x, vc.y, vc.z + 0.70f);
     const float ocx = center.x - cam.x, ocy = center.y - cam.y, ocz = center.z - cam.z;
     const float tca = ocx * f.x + ocy * f.y + ocz * f.z;
     if (tca <= 0.3f) return fallback;
-    const float d2 = (ocx * ocx + ocy * ocy + ocz * ocz) - tca * tca;
-    const float R = 2.4f;
     float t = tca;
-    if (d2 <= R * R) t = tca - std::sqrt(R * R - d2);   // near surface of the car toward the camera
     if (t < 1.0f) t = 1.0f;
-    if (t > 14.0f) t = 14.0f;
+    if (t > 20.0f) t = 20.0f;
     return MakeVec(cam.x + f.x * t, cam.y + f.y * t, cam.z + f.z * t);
 }
 
@@ -2583,18 +2581,19 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
             // The right-stick X (or camera yaw relative to the body) picks the matching 45-degree diagonal clips;
             // pure left/right (vlevel 0) uses the 90-degree clips.
             const int stickX = havePad ? (int)pad.thumbRX : 0;
-            const float step = g_cfg.aimElevStepDeg > 0.5f ? g_cfg.aimElevStepDeg : 7.0f;
+            const float step = g_cfg.aimElevStepDeg > 0.5f ? g_cfg.aimElevStepDeg : 5.0f;
             const float hyst = g_cfg.aimElevHysteresisDeg;
-            // Aim point on the car and elevation from the wand (fallback: pedal chest if the wand prop is missing).
+            // Aim point on the car; elevation is measured from a FIXED chest-height point on the ped (never from the
+            // moving wand/hand - using the wand made the computed elevation change when the pose changed, which looped
+            // the pose selection back onto itself and made "aim directly" pick the up pose).
             const Vector3 aimPoint = ComputeAimTargetPoint();
-            Vector3 refPos = EntityUsable(ped) ? ENTITY::GET_ENTITY_COORDS(ped, TRUE) : MakeVec(0.0f, 0.0f, 0.0f);
-            if (EntityUsable(g_wandObj)) refPos = ENTITY::GET_ENTITY_COORDS(g_wandObj, TRUE);
-            else refPos.z += 1.2f;
+            Vector3 chest = EntityUsable(ped) ? ENTITY::GET_ENTITY_COORDS(ped, TRUE) : MakeVec(0.0f, 0.0f, 0.0f);
+            chest.z += 1.20f;   // ped feet coords -> chest/shoulder height
             float elevDeg = pitchDeg;   // fallback if geometry is unusable
             {
-                const float dx = aimPoint.x - refPos.x, dy = aimPoint.y - refPos.y, dz = aimPoint.z - refPos.z;
+                const float dx = aimPoint.x - chest.x, dy = aimPoint.y - chest.y, dz = aimPoint.z - chest.z;
                 const float hd = std::sqrt(dx * dx + dy * dy);
-                if (FiniteVec(aimPoint) && FiniteVec(refPos) && hd > 0.05f)
+                if (FiniteVec(aimPoint) && FiniteVec(chest) && hd > 0.05f)
                     elevDeg = std::atan2(dz, hd) * 57.2957795f + g_aimPitchOffset;
             }
             // vlevel / hdir persist for the whole aim hold: they only move ONE level at a time and only when rel clears
