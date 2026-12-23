@@ -38,7 +38,7 @@ Keyboard & mouse:
 - Hold **Right Mouse Button** to aim, move the **mouse** to aim up/down/left/right (pose switches with camera pitch, body turns with yaw).
 - Hold **Left Mouse Button** to spray.
 - **Y** put the washer away.
-- **Insert** reload plugins; **F2** cycle hold-anim candidates; **Numpad** tunes water effect, **ALT+Numpad** tunes the wand, **Enter** saves to the INI.
+- **Insert** reload plugins; **F5** cycle hold-anim candidates; **Numpad** tunes water effect, **ALT+Numpad** tunes the wand, **Enter** saves to the INI.
 
 ## Installation
 

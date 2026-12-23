@@ -91,6 +91,28 @@ struct Config {
     int holdAnimMovement = 1;      // 1 = movement-allowed flag (32)
     std::string holdAnimDict = "ambient@scenarios@prop@pressurewasher@wall@male_a@average@base";
     std::string holdAnimClip = "base";
+    // ---- aim pose clips + pitch mapping (all tunable in the INI, boat-cleaning minigame dictionary) ----
+    // Vertical levels: 0 = idle (middle) | +1 = idle_up | +2 = up | -1 = idle_down | -2 = down.
+    // Raw gameplay camera pitch in third person rests around -25..-30 deg (always looking slightly down), so the
+    // mapping is relative to AimPitchNeutralDeg: rel = cameraPitch - neutral. |rel| <= step -> idle; step..2*step ->
+    // idle_up / idle_down; beyond 2*step -> up / down. Left/right 45 diagonals combine vlevel with the right-stick X.
+    std::string aimClipIdle = "aim_idle_jason";
+    std::string aimClipIdleUp = "aim_idle_up_0_jason";
+    std::string aimClipIdleDown = "aim_idle_down_0_jason";
+    std::string aimClipUp = "aim_up_0_jason";
+    std::string aimClipDown = "aim_down_0_jason";
+    std::string aimClipLeft = "aim_left_90_jason";
+    std::string aimClipRight = "aim_right_90_jason";
+    std::string aimClipUpLeft = "aim_up_left_45_jason";
+    std::string aimClipUpRight = "aim_up_right_45_jason";
+    std::string aimClipDownLeft = "aim_down_left_45_jason";
+    std::string aimClipDownRight = "aim_down_right_45_jason";
+    std::string aimClipIdleUpLeft = "aim_idle_up_left_45_jason";
+    std::string aimClipIdleUpRight = "aim_idle_up_right_45_jason";
+    std::string aimClipIdleDownLeft = "aim_idle_down_left_45_jason";
+    std::string aimClipIdleDownRight = "aim_idle_down_right_45_jason";
+    float aimPitchNeutralDeg = -27.0f;  // camera pitch (deg) treated as level / middle aim
+    float aimPitchStepDeg = 12.0f;      // pitch width (deg) of each band around neutral
 };
 static Config g_cfg;
 
@@ -115,13 +137,13 @@ static float g_dirtLevel = 100.0f;  // tracked vehicle dirt level 100 (dirty) ->
 static bool g_spotlessAnnounced = false;
 static bool g_sprayLogged = false;
 static uint64_t g_ptfxHandle = 0;         // active looped water spray PTFX handle: FULL 64-bit handle returned by the start native
-static int g_ptfxDebugIdx = -1;              // -1 = use asset/effect from the INI; >= 0 = F2 debug candidate
+static int g_ptfxDebugIdx = -1;              // -1 = use asset/effect from the INI; >= 0 = F5 debug candidate
 static int g_ptfxMode = 0;                  // 1 = wand-entity, 2 = hand-bone, 3 = at-coord
-static std::string g_activePtfxAsset;        // currently selected PTFX asset (INI value or F2 cycle)
+static std::string g_activePtfxAsset;        // currently selected PTFX asset (INI value or F5 cycle)
 static std::string g_activePtfxEffect;       // currently selected PTFX effect
 static uint32_t g_wandBoneTag = 0xB35ABA83u;  // bone tag actually used for the wand hand attachment
 static bool g_holdAnimActive = false;         // pressure-washer holding/aiming clip currently playing
-static bool g_holdAnimPreview = false;        // F2 preview: keep the candidate clip playing until F2/RT/put-away
+static bool g_holdAnimPreview = false;        // F5 preview: keep the candidate clip playing until F5/RT/put-away
 static bool g_wandClipActive = false;         // paired *_washer clip currently playing on the wand prop entity
 static Hash g_holdAnimWasherHash = 0;
 static ULONGLONG g_wandClipStart = 0;
@@ -234,6 +256,15 @@ static std::wstring ReadIniStr(const wchar_t* key, const wchar_t* def) {
     return TrimW(buf);
 }
 
+static std::string ReadIniClip(const wchar_t* key, const char* def) {
+    std::string s = WToUtf8(ReadIniStr(key, L""));
+    size_t a = 0, b = s.size();
+    while (a < b && (s[a] == ' ' || s[a] == '\t')) ++a;
+    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t')) --b;
+    s = s.substr(a, b - a);
+    return s.empty() ? std::string(def) : s;
+}
+
 static int ReadIniInt(const wchar_t* key, int def, int lo, int hi) {
     std::wstring v = ReadIniStr(key, L"");
     if (v.empty()) return def;
@@ -320,7 +351,7 @@ static void EnsureIniTemplate() {
         ";   Default: scr_car_wash / scr_car_wash_spray_rinse (scale 1.5). The asset is requested with\r\n"
         ";   REQUEST_NAMED_PTFX_ASSET and waited for (HAS_NAMED_PTFX_ASSET_LOADED) before USE_PARTICLE_FX_ASSET,\r\n"
         ";   then the looped effect is attached directly to the wand prop entity (START_PARTICLE_FX_LOOPED_ON_ENTITY).\r\n"
-        ";   F2 while the plugin is running cycles a live debug list and shows the active asset/effect on screen:\r\n"
+        ";   F5 while the plugin is running cycles a live debug list and shows the active asset/effect on screen:\r\n"
         ";     1. scr_act_power_washer / scr_act_power_washer\r\n"
         ";     2. scr_act_power_washer / sp_tool_pressure_washer\r\n"
         ";     3. scr_car_wash / scr_car_wash_spray_rinse\r\n"
@@ -341,6 +372,31 @@ static void EnsureIniTemplate() {
     ";   Plain Numpad keys now tune the WATER effect (PtfxOffsetX/Y/Z, PtfxRotX/Y/Z; default 0 = bone origin / hand)\r\n"
     ";   live while spraying. Hold ALT with the same keys to tune/re-attach the wand prop instead.\r\n"
     ";   Numpad Enter (or Enter) writes wand + water effect values to the INI and the log.\r\n"
+        "; --- Aim pose clips (boat-cleaning minigame dictionary) + vertical pitch mapping ---\r\n"
+        ";   The gameplay camera in third person rests around -27 deg (always looking slightly down), so the\r\n"
+        ";   vertical aim bands are RELATIVE to AimPitchNeutralDeg: rel = smoothedCamPitch - AimPitchNeutralDeg.\r\n"
+        ";   |rel| <= AimPitchStepDeg -> middle (AimClipIdle); rel in +step..+2*step -> AimClipIdleUp;\r\n"
+        ";   rel > +2*step -> AimClipUp; rel in -2*step..-step -> AimClipIdleDown; rel < -2*step -> AimClipDown.\r\n"
+        ";   Right stick left/right while aiming picks the matching 45-degree diagonal clip; pure left/right in\r\n"
+        ";   the middle band uses AimClipLeft / AimClipRight (90 degree clips).\r\n"
+        ";   F5 while holding the wand cycles all 19 boat-minigame clips so you can preview/tune them live.\r\n"
+        "; AimPitchNeutralDeg = camera pitch (deg) treated as level / middle aim (default -27).\r\n"
+        "; AimPitchStepDeg = pitch width (deg) of each band around neutral (default 12).\r\n"
+        "; AimClipIdle=aim_idle_jason\r\n"
+        "; AimClipIdleUp=aim_idle_up_0_jason\r\n"
+        "; AimClipIdleDown=aim_idle_down_0_jason\r\n"
+        "; AimClipUp=aim_up_0_jason\r\n"
+        "; AimClipDown=aim_down_0_jason\r\n"
+        "; AimClipLeft=aim_left_90_jason\r\n"
+        "; AimClipRight=aim_right_90_jason\r\n"
+        "; AimClipUpLeft=aim_up_left_45_jason\r\n"
+        "; AimClipUpRight=aim_up_right_45_jason\r\n"
+        "; AimClipDownLeft=aim_down_left_45_jason\r\n"
+        "; AimClipDownRight=aim_down_right_45_jason\r\n"
+        "; AimClipIdleUpLeft=aim_idle_up_left_45_jason\r\n"
+        "; AimClipIdleUpRight=aim_idle_up_right_45_jason\r\n"
+        "; AimClipIdleDownLeft=aim_idle_down_left_45_jason\r\n"
+        "; AimClipIdleDownRight=aim_idle_down_right_45_jason\r\n"
         "\r\n"
         "[SelfCarWash]\r\n"
         "HasPressureWasher=0\r\n"
@@ -381,7 +437,24 @@ static void EnsureIniTemplate() {
         "HoldAnimUpperBody=1\r\n"
         "HoldAnimMovement=1\r\n"
         "HoldAnimDict=ambient@scenarios@prop@pressurewasher@wall@male_a@average@base\r\n"
-        "HoldAnimClip=base\r\n";
+        "HoldAnimClip=base\r\n"
+        "AimPitchNeutralDeg=-27.0\r\n"
+        "AimPitchStepDeg=12.0\r\n"
+        "AimClipIdle=aim_idle_jason\r\n"
+        "AimClipIdleUp=aim_idle_up_0_jason\r\n"
+        "AimClipIdleDown=aim_idle_down_0_jason\r\n"
+        "AimClipUp=aim_up_0_jason\r\n"
+        "AimClipDown=aim_down_0_jason\r\n"
+        "AimClipLeft=aim_left_90_jason\r\n"
+        "AimClipRight=aim_right_90_jason\r\n"
+        "AimClipUpLeft=aim_up_left_45_jason\r\n"
+        "AimClipUpRight=aim_up_right_45_jason\r\n"
+        "AimClipDownLeft=aim_down_left_45_jason\r\n"
+        "AimClipDownRight=aim_down_right_45_jason\r\n"
+        "AimClipIdleUpLeft=aim_idle_up_left_45_jason\r\n"
+        "AimClipIdleUpRight=aim_idle_up_right_45_jason\r\n"
+        "AimClipIdleDownLeft=aim_idle_down_left_45_jason\r\n"
+        "AimClipIdleDownRight=aim_idle_down_right_45_jason\r\n";
     fwrite(tmpl, 1, std::strlen(tmpl), f);
     fclose(f);
 }
@@ -485,6 +558,24 @@ static void LoadConfig() {
         c = c.substr(a, b - a);
         if (!c.empty()) g_cfg.holdAnimClip = c;
     }
+    // aim pose clip names + pitch mapping (all optional in the INI; these defaults are the boat-minigame Jason clips)
+    g_cfg.aimClipIdle = ReadIniClip(L"AimClipIdle", "aim_idle_jason");
+    g_cfg.aimClipIdleUp = ReadIniClip(L"AimClipIdleUp", "aim_idle_up_0_jason");
+    g_cfg.aimClipIdleDown = ReadIniClip(L"AimClipIdleDown", "aim_idle_down_0_jason");
+    g_cfg.aimClipUp = ReadIniClip(L"AimClipUp", "aim_up_0_jason");
+    g_cfg.aimClipDown = ReadIniClip(L"AimClipDown", "aim_down_0_jason");
+    g_cfg.aimClipLeft = ReadIniClip(L"AimClipLeft", "aim_left_90_jason");
+    g_cfg.aimClipRight = ReadIniClip(L"AimClipRight", "aim_right_90_jason");
+    g_cfg.aimClipUpLeft = ReadIniClip(L"AimClipUpLeft", "aim_up_left_45_jason");
+    g_cfg.aimClipUpRight = ReadIniClip(L"AimClipUpRight", "aim_up_right_45_jason");
+    g_cfg.aimClipDownLeft = ReadIniClip(L"AimClipDownLeft", "aim_down_left_45_jason");
+    g_cfg.aimClipDownRight = ReadIniClip(L"AimClipDownRight", "aim_down_right_45_jason");
+    g_cfg.aimClipIdleUpLeft = ReadIniClip(L"AimClipIdleUpLeft", "aim_idle_up_left_45_jason");
+    g_cfg.aimClipIdleUpRight = ReadIniClip(L"AimClipIdleUpRight", "aim_idle_up_right_45_jason");
+    g_cfg.aimClipIdleDownLeft = ReadIniClip(L"AimClipIdleDownLeft", "aim_idle_down_left_45_jason");
+    g_cfg.aimClipIdleDownRight = ReadIniClip(L"AimClipIdleDownRight", "aim_idle_down_right_45_jason");
+    g_cfg.aimPitchNeutralDeg = ReadIniFloat(L"AimPitchNeutralDeg", -27.0f, -90.0f, 90.0f);
+    g_cfg.aimPitchStepDeg = ReadIniFloat(L"AimPitchStepDeg", 12.0f, 2.0f, 45.0f);
     g_cfg.wandOffX = ReadIniFloat(L"WandOffsetX", 0.120f, -2.0f, 2.0f);
     g_cfg.wandOffY = ReadIniFloat(L"WandOffsetY", 0.000f, -2.0f, 2.0f);
     g_cfg.wandOffZ = ReadIniFloat(L"WandOffsetZ", -0.080f, -2.0f, 2.0f);
@@ -670,7 +761,7 @@ static float MeasureTextW(const char* s, float size) {
     return (float)std::strlen(s) * size * 0.52f;
 }
 
-// ---- F2 live debug PTFX cycle (also works before spraying) ---------------------------------------------------
+// ---- F5 live debug PTFX cycle (also works before spraying) ---------------------------------------------------
 struct PtfxCand { const char* asset; const char* effect; };
 static const PtfxCand kPtfxDebugCands[] = {
     { "scr_act_power_washer", "scr_act_power_washer" },      // the mission's own pressure-washer effect
@@ -701,7 +792,7 @@ static void CyclePtfxDebug() {
     g_lastPtfxTry = 0;  // next spray frame starts the new effect immediately
     RefreshPtfxBanner();
     char l[320];
-    std::snprintf(l, sizeof(l), "SelfCarWash: F2 PTFX debug %d/%d -> asset=%s effect=%s (scale=%.2f)",
+    std::snprintf(l, sizeof(l), "SelfCarWash: F5 PTFX debug %d/%d -> asset=%s effect=%s (scale=%.2f)",
                   g_ptfxDebugIdx + 1, kPtfxDebugCount, g_activePtfxAsset.c_str(), g_activePtfxEffect.c_str(), g_cfg.ptfxScale);
     logLine(l);
 }
@@ -804,26 +895,31 @@ static bool PlayHoldAnim(Entity ped, const char* why) {
     return playing;
 }
 
-// F2 while the washer is out: cycle the hold animation candidates (OpenSix ambient pressure-washer clip dictionaries)
+// F5 while the washer is out: cycle the hold animation candidates (boat pressure-washer clip dictionary)
 struct HoldAnimCand { const char* dict; const char* clip; };
 // Boat-cleaning minigame dictionary found via OpenSix (story000.rpf): full pressure-washer aim poses for Jason
 // (*_jason body clips with aim direction pitch/yaw variants) plus matching *_washer prop clips.
 static const char* kBoatDict = "scripted@contact_missions@com_kbos_plndate@ig3_cleaning_boat_minigame";
 static const HoldAnimCand kHoldAnimCands[] = {
-    { kBoatDict, "aim_idle_jason" },
-    { kBoatDict, "relax_idle_jason" },
-    { kBoatDict, "aim_idle_jason" },
-    { kBoatDict, "aim_wash_loop_jason" },
-    { kBoatDict, "aim_up_0_jason" },
-    { kBoatDict, "aim_down_0_jason" },
-    { kBoatDict, "aim_left_90_jason" },
-    { kBoatDict, "aim_right_90_jason" },
-    { kBoatDict, "aim_up_left_45_jason" },
-    { kBoatDict, "aim_up_right_45_jason" },
-    { kBoatDict, "aim_down_left_45_jason" },
-    { kBoatDict, "aim_down_right_45_jason" },
-    { kBoatDict, "start_wash_jason" },
-    { kBoatDict, "stop_wash_jason" },
+    { kBoatDict, "aim_idle_jason" },                    // 1  middle / neutral
+    { kBoatDict, "aim_idle_up_0_jason" },               // 2  in-between (middle -> up)
+    { kBoatDict, "aim_idle_down_0_jason" },             // 3  in-between (middle -> down)
+    { kBoatDict, "aim_up_0_jason" },                    // 4
+    { kBoatDict, "aim_down_0_jason" },                  // 5
+    { kBoatDict, "aim_left_90_jason" },                 // 6
+    { kBoatDict, "aim_right_90_jason" },                // 7
+    { kBoatDict, "aim_up_left_45_jason" },              // 8
+    { kBoatDict, "aim_up_right_45_jason" },             // 9
+    { kBoatDict, "aim_down_left_45_jason" },            // 10
+    { kBoatDict, "aim_down_right_45_jason" },           // 11
+    { kBoatDict, "aim_idle_up_left_45_jason" },         // 12
+    { kBoatDict, "aim_idle_up_right_45_jason" },        // 13
+    { kBoatDict, "aim_idle_down_left_45_jason" },       // 14
+    { kBoatDict, "aim_idle_down_right_45_jason" },      // 15
+    { kBoatDict, "relax_idle_jason" },                  // 16
+    { kBoatDict, "aim_wash_loop_jason" },               // 17
+    { kBoatDict, "start_wash_jason" },                  // 18
+    { kBoatDict, "stop_wash_jason" },                   // 19
 };
 static constexpr int kHoldAnimCandCount = (int)(sizeof(kHoldAnimCands) / sizeof(kHoldAnimCands[0]));
 static int g_holdAnimCandIdx = 0;
@@ -834,12 +930,12 @@ static void CycleHoldAnimCandidate(Entity ped) {
     g_cfg.holdAnimClip = kHoldAnimCands[g_holdAnimCandIdx].clip;
     if (g_holdAnimActive) StopHoldAnim();
     char l[360];
-    std::snprintf(l, sizeof(l), "SelfCarWash: F2 hold-anim candidate %d/%d dict=%s clip=%s",
+    std::snprintf(l, sizeof(l), "SelfCarWash: F5 hold-anim candidate %d/%d dict=%s clip=%s",
                   g_holdAnimCandIdx + 1, kHoldAnimCandCount, g_cfg.holdAnimDict.c_str(), g_cfg.holdAnimClip.c_str());
     logLine(l);
     showNotification((std::string("Hold anim ") + std::to_string(g_holdAnimCandIdx + 1) + "/" + std::to_string(kHoldAnimCandCount) + ": " + g_cfg.holdAnimClip).c_str());
     g_holdAnimPreview = true;
-    PlayHoldAnim(ped, "F2-cycle");
+    PlayHoldAnim(ped, "F5-cycle");
 }
 
 static void StopHoldAnim() {
@@ -1162,7 +1258,7 @@ static void EnsureSprayPtfx(Entity ped, Entity wand, const char* tag) {
     g_ptfxHandle = StartSprayOnWand(ped, wand, tag);
 }
 
-// On-screen label for the active PTFX during the 9 s after each F2 press.
+// On-screen label for the active PTFX during the 9 s after each F5 press.
 static void DrawPtfxBanner() {
     if (g_ptfxBanner.empty()) return;
     const ULONGLONG now = GetTickCount64();
@@ -2395,6 +2491,8 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
     // Step 1: aim_idle_jason. Step 2 (relax_idle_jason) removed per request; now adding aim_up_0_jason:
     // camera pitch above +15 deg -> aim_up_0_jason, otherwise aim_idle_jason. More clips added one by one.
     if (g_cfg.useHoldAnim && !g_simAimingActive) {
+        static float smoothPitch = 0.0f;
+        static bool wasAimHold = false;
         if (ltAim || spraying) {
             g_holdAnimPreview = false;
             const Vector3 crA = CAM::GET_GAMEPLAY_CAM_ROT(2);
@@ -2406,43 +2504,55 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
                 while (dy < -3.14159265f) dy += 6.2831853f;
                 yawDeg = dy * 57.2957795f;   // camera aim yaw relative to the body
             }
-            // Combined horizontal + vertical selection. Left/right no longer overrides up/down: when the camera is
-            // also turned left/right the 45-degree diagonal clips are used (up_left/up_right/down_left/down_right).
-            // Camera stays behind the character, so left/right relative yaw is ~0; use the right-stick X input as the
-            // diagonal hint instead: aiming up while pushing the stick left selects aim_up_left_45_jason.
-            int stickX = havePad ? (int)pad.thumbRX : 0;
-            // Vertical levels using the idle-aim in-between poses: up (aim_up_0) -> aim_idle_up_0 -> aim_idle ->
-            // aim_idle_down_0 -> down (aim_down_0). Diagonal stick/yaw uses the matching 45-degree / 90 clips.
-            // Smooth the camera pitch so quick stick movements do not slam through the vertical levels, and widen
-            // the bands: idle +/-24, idle_up/idle_down 24..44, up/down beyond 44.
-            static float smoothPitch = 0.0f;
-            static bool smoothInit = false;
-            if (!smoothInit) { smoothPitch = pitchDeg; smoothInit = true; }
+            // Combined horizontal + vertical selection. The gameplay camera in third person always looks slightly
+            // down (measured about -56..-6 deg on this build, resting around -27), so absolute pitch thresholds at
+            // +24/+44 made the up poses unreachable and left the neutral stick in idle_down instead of the middle.
+            // The bands are therefore RELATIVE to AimPitchNeutralDeg: rel = smoothedCamPitch - neutral.
+            //   rel <= -2*step -> down (aim_down_0)        | rel in -2*step..-step -> idle_down
+            //   |rel| <= step  -> middle (aim_idle)        | rel in step..2*step  -> idle_up
+            //   rel >= +2*step -> up (aim_up_0)
+            // The right-stick X (or camera yaw relative to the body) picks the matching 45-degree diagonal clips;
+            // pure left/right (vlevel 0) uses the 90-degree clips.
+            const int stickX = havePad ? (int)pad.thumbRX : 0;
+            if (!wasAimHold) { smoothPitch = pitchDeg; wasAimHold = true; }
             smoothPitch += (pitchDeg - smoothPitch) * 0.12f;
+            const float rel = smoothPitch - g_cfg.aimPitchNeutralDeg;
+            const float step = g_cfg.aimPitchStepDeg > 0.5f ? g_cfg.aimPitchStepDeg : 12.0f;
             int vlevel = 0;
-            if (smoothPitch > 44.0f) vlevel = 2;
-            else if (smoothPitch > 24.0f) vlevel = 1;
-            else if (smoothPitch < -44.0f) vlevel = -2;
-            else if (smoothPitch < -24.0f) vlevel = -1;
+            if (rel > 2.0f * step) vlevel = 2;
+            else if (rel > step) vlevel = 1;
+            else if (rel < -2.0f * step) vlevel = -2;
+            else if (rel < -step) vlevel = -1;
             const int hdir = (yawDeg > 25.0f || stickX > 9000) ? 1 : ((yawDeg < -25.0f || stickX < -9000) ? -1 : 0);
-            const char* clip = "aim_idle_jason";
-            if (vlevel == 2) clip = (hdir < 0) ? "aim_up_left_45_jason" : ((hdir > 0) ? "aim_up_right_45_jason" : "aim_up_0_jason");
-            else if (vlevel == 1) clip = (hdir < 0) ? "aim_idle_up_left_45_jason" : ((hdir > 0) ? "aim_idle_up_right_45_jason" : "aim_idle_up_0_jason");
-            else if (vlevel == -1) clip = (hdir < 0) ? "aim_idle_down_left_45_jason" : ((hdir > 0) ? "aim_idle_down_right_45_jason" : "aim_idle_down_0_jason");
-            else if (vlevel == -2) clip = (hdir < 0) ? "aim_down_left_45_jason" : ((hdir > 0) ? "aim_down_right_45_jason" : "aim_down_0_jason");
-            else if (hdir < 0) clip = "aim_left_90_jason";
-            else if (hdir > 0) clip = "aim_right_90_jason";
+            const std::string* clipP = &g_cfg.aimClipIdle;
+            if (vlevel == 2) clipP = hdir < 0 ? &g_cfg.aimClipUpLeft : (hdir > 0 ? &g_cfg.aimClipUpRight : &g_cfg.aimClipUp);
+            else if (vlevel == 1) clipP = hdir < 0 ? &g_cfg.aimClipIdleUpLeft : (hdir > 0 ? &g_cfg.aimClipIdleUpRight : &g_cfg.aimClipIdleUp);
+            else if (vlevel == -1) clipP = hdir < 0 ? &g_cfg.aimClipIdleDownLeft : (hdir > 0 ? &g_cfg.aimClipIdleDownRight : &g_cfg.aimClipIdleDown);
+            else if (vlevel == -2) clipP = hdir < 0 ? &g_cfg.aimClipDownLeft : (hdir > 0 ? &g_cfg.aimClipDownRight : &g_cfg.aimClipDown);
+            else if (hdir < 0) clipP = &g_cfg.aimClipLeft;
+            else if (hdir > 0) clipP = &g_cfg.aimClipRight;
+            const std::string& clip = *clipP;
             if (!g_holdAnimActive || g_cfg.holdAnimClip != clip || g_cfg.holdAnimDict != kBoatDict) {
                 if (g_holdAnimActive) StopHoldAnim();
                 g_cfg.holdAnimDict = kBoatDict;
                 g_cfg.holdAnimClip = clip;
+                {
+                    char kl[360];
+                    std::snprintf(kl, sizeof(kl),
+                        "SelfCarWash: aim clip -> %s (vlevel=%+d hdir=%+d camPitch=%.1f rel=%+.1f neutral=%.1f step=%.1f smoothPitch=%.1f stickX=%d)",
+                        clip.c_str(), vlevel, hdir, pitchDeg, rel, g_cfg.aimPitchNeutralDeg, step, smoothPitch, stickX);
+                    logLine(kl);
+                }
                 PlayHoldAnim(ped, "aim-pose");
             } else {
                 MonitorHoldAnim(ped, now);
             }
-        } else if (g_holdAnimActive) {
-            if (g_holdAnimPreview) MonitorHoldAnim(ped, now);
-            else StopHoldAnim();
+        } else {
+            wasAimHold = false;
+            if (g_holdAnimActive) {
+                if (g_holdAnimPreview) MonitorHoldAnim(ped, now);
+                else StopHoldAnim();
+            }
         }
     }
 
@@ -2542,15 +2652,15 @@ static void ScriptMain() {
         const bool stickCentered = havePad && std::abs((int)pad.thumbLX) <= 14745 && std::abs((int)pad.thumbLY) <= 14745;
         if (!holdKeyDown) g_waitARelease = false;
 
-        // F2 live debug: cycle the water PTFX asset/effect candidates and show the active one on screen.
+        // F5 live debug: cycle the water PTFX asset/effect candidates and show the active one on screen.
         {
-            static bool prevF2 = false;
-            const bool f2 = focus && KeyDown(VK_F2);
-            if (f2 && !prevF2) {
-                if (g_holdingWand) CycleHoldAnimCandidate(ped);   // F2 while washer is out: cycle hold-anim candidates
+            static bool prevF5 = false;
+            const bool f5 = focus && KeyDown(VK_F5);
+            if (f5 && !prevF5) {
+                if (g_holdingWand) CycleHoldAnimCandidate(ped);   // F5 while washer is out: cycle hold-anim candidates
                 else CyclePtfxDebug();
             }
-            prevF2 = f2;
+            prevF5 = f5;
             static bool prevF4 = false;
             const bool f4 = focus && KeyDown(VK_F4);
             if (f4 && !prevF4) CycleTipAxis();
