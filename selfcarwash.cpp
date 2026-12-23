@@ -64,6 +64,7 @@ static const WasherModelEntry kWasherModels[] = {
 struct Config {
     int holdMs = 400;
     int requireOwnedVehicle = 1;  // 1 = take the washer from the trunk only of the player's own/registered vehicles
+    int sectionDirtMode = 0;      // 0 = global dirt steps per finished section; 1 = localized dirt splashes on the still-dirty sections
     float storeRadius = 3.5f;     // metres from a shop counter / cashier / store prop while on foot
     float carRadius = 3.5f;       // metres from the last driven vehicle to take the washer from the trunk
     float sprayDistance = 8.0f;   // max metres from the car that the spray reaches
@@ -367,6 +368,8 @@ static void EnsureIniTemplate() {
         "; SpentCash = tracked cash spending for the purchase (written by the plugin; subtracted from the wallet\r\n"
         ";             reading, because this build's natives.h has no cash-debit native).\r\n"
         "; HoldModeMs = milliseconds A / INPUT_FRONTEND_ACCEPT must be held (default 400).\r\n"
+        "; SectionDirtMode = 0 (default): car dirt level steps down per finished 25% section (1.0 -> 0.75 -> 0.50 -> 0.25 -> 0).\r\n"
+        ";   1 = experimental localized dirt splashes on the still-dirty sections (clean quarter visibly clean).\r\n"
         "; RequireOwnedVehicle = 1 (default): take the pressure washer out of the trunk only of your own registered / owned\r\n"
         ";   vehicles (stolen / random cars are refused with a message). 0 = allow any last driven vehicle.\r\n"
         "; StoreRadius = metres from a store counter / till / cashier / 24-7 shop prop to buy while on foot (default 3.5).\r\n"
@@ -443,6 +446,7 @@ static void EnsureIniTemplate() {
         "SpentCash=0\r\n"
         "HoldModeMs=400\r\n"
         "RequireOwnedVehicle=1\r\n"
+        "SectionDirtMode=0\r\n"
         "StoreRadius=3.5\r\n"
         "CarRadius=3.5\r\n"
         "SprayDistance=8.0\r\n"
@@ -542,6 +546,7 @@ static void LoadConfig() {
     g_spentCash = ReadIniInt(L"SpentCash", 0, 0, 2000000000);
     g_cfg.holdMs = ReadIniInt(L"HoldModeMs", 400, 100, 3000);
     g_cfg.requireOwnedVehicle = ReadIniInt(L"RequireOwnedVehicle", 1, 0, 1);
+    g_cfg.sectionDirtMode = ReadIniInt(L"SectionDirtMode", 0, 0, 1);
     g_cfg.storeRadius = ReadIniFloat(L"StoreRadius", 3.5f, 1.0f, 15.0f);
     g_cfg.carRadius = ReadIniFloat(L"CarRadius", 3.5f, 1.5f, 15.0f);
     g_cfg.sprayDistance = ReadIniFloat(L"SprayDistance", 8.0f, 2.0f, 25.0f);
@@ -2765,7 +2770,35 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
             for (int q = 0; q < 4; ++q) if (g_quadClean[q] >= 24.95f) ++doneSections;
             float stageLevel = 1.0f - 0.25f * (float)doneSections;
             if (g_startDirtLevel > 0.0f && stageLevel > g_startDirtLevel) stageLevel = g_startDirtLevel;
-            VEHICLE::SET_VEHICLE_DIRT_LEVEL(washVeh, stageLevel);
+            if (g_cfg.sectionDirtMode == 1) {
+                // EXPERIMENTAL visual per-section dirt: global dirt 0, then localized dirt splashes painted on the
+                // sections that are not finished yet (re-painted when a section completes).
+                static int lastPaintedDone = -1;
+                static ULONGLONG lastPaint = 0;
+                const ULONGLONG pnow = GetTickCount64();
+                if (doneSections != lastPaintedDone || pnow - lastPaint > 500) {
+                    lastPaintedDone = doneSections;
+                    lastPaint = pnow;
+                    vh::invoke<void>(0x64F3F1110638A77Eull, washVeh);   // clear all dirt/mud/localized channels
+                    VEHICLE::SET_VEHICLE_DIRT_LEVEL(washVeh, 0.0f);
+                    const Vector3 vc = ENTITY::GET_ENTITY_COORDS(washVeh, TRUE);
+                    Vector3 fwd = ENTITY::GET_ENTITY_FORWARD_VECTOR(washVeh);
+                    const float fl = std::sqrt(fwd.x * fwd.x + fwd.y * fwd.y);
+                    if (fl > 0.001f && FiniteVec(fwd)) { fwd.x /= fl; fwd.y /= fl; } else fwd = MakeVec(0, 1, 0);
+                    const float rgtx = fwd.y, rgty = -fwd.x;
+                    for (int q = 0; q < 4; ++q) {
+                        if (g_quadClean[q] >= 24.95f) continue;
+                        const float fs = (q < 2) ? 0.9f : -0.9f;
+                        const float rs = (q % 2 == 1) ? 0.8f : -0.8f;
+                        const Vector3 sp = MakeVec(vc.x + fwd.x * fs + rgtx * rs, vc.y + fwd.y * fs + rgty * rs, vc.z + 0.45f);
+                        float amt = (25.0f - g_quadClean[q]) / 25.0f;
+                        if (amt < 0.15f) amt = 0.15f;
+                        vh::invoke<void>(0xB9B374CC2F030170ull, washVeh, sp, amt, TRUE);   // _TRIGGER_LOCALIZED_DIRT_AT_COORD
+                    }
+                }
+            } else {
+                VEHICLE::SET_VEHICLE_DIRT_LEVEL(washVeh, stageLevel);
+            }
             if (doneSections >= 4) {
                 GRAPHICS::WASH_DECALS_FROM_VEHICLE(washVeh, 100.0f);
                 const Vector3 vc = ENTITY::GET_ENTITY_COORDS(washVeh, FALSE);
