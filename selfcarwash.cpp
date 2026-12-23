@@ -394,10 +394,10 @@ static void EnsureIniTemplate() {
         "; AimElevHysteresisDeg = extra elevation (deg) beyond a band boundary before stepping to the next level (default 2).\r\n"
         "; AimBlendSec = cross-fade time (seconds) when the pose switches to another clip (default 0.40).\r\n"
         "; AimSwitchCooldownMs = minimum milliseconds between pose clip switches so a blend is never cut off (default 200).\r\n"
-        "; AimPoseManual = 1: the aim pose stays fixed where you put it; while aiming (LT/RMB) press D-pad Up/Down\r\n"
-        ";   (or Arrow Up/Down) to step the vertical pose (down, idle_down, middle, idle_up, up) and D-pad Left/Right\r\n"
-        ";   (or Arrow Left/Right) to toggle the left/right 90/45 pose. Camera and water remain free aim. 0 = auto pose\r\n"
-        ";   from the target elevation bands below.\r\n"
+        "; AimPoseManual = 1: the aim pose stays fixed where you put it; while aiming (LT/RMB) press B / X (or Arrow\r\n"
+        ";   Up/Down, PageUp/PageDown) to step the vertical pose down/down-idle/middle/up-idle/up and LB / RB (or\r\n"
+        ";   D-pad Left/Right, Arrow Left/Right) to toggle the left/right 90/45 pose. Camera and water remain free aim.\r\n"
+        ";   0 = auto pose from the target elevation bands below.\r\n"
         ";   Pose switches play the new clip directly over the old one (no stop/clear) so the arms blend between poses;\r\n"
         ";   the next level is taken one step at a time, so up/down runs through the middle clips in order.\r\n"
         "; AimClipIdle=aim_idle_jason\r\n"
@@ -2534,14 +2534,9 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
     bool spraying = false;
     if (ltAim && rtSpray && dist <= g_cfg.sprayDistance) spraying = true;
 
-    // B = aim up, X = aim down (while LT aim or spray is held). Their normal game jobs are not blocked by this build.
+    // NOTE: B/X used to slowly offset g_aimPitchOffset here; B/X are now the manual aim-pose Up/Down buttons while
+    // aiming (manual pose control), so that offset stays 0.
     if (ltAim || spraying) {
-        if (havePad) {
-            if ((pad.buttons & XINPUT_GAMEPAD_B) != 0) g_aimPitchOffset += 40.0f * dt;
-            if ((pad.buttons & XINPUT_GAMEPAD_X) != 0) g_aimPitchOffset -= 40.0f * dt;
-            if (g_aimPitchOffset > 45.0f) g_aimPitchOffset = 45.0f;
-            if (g_aimPitchOffset < -45.0f) g_aimPitchOffset = -45.0f;
-        }
         // Weapon-aim style: while LT / RMB is held the character turns to face the camera yaw every frame, so the
         // camera always stays behind the character (over-the-shoulder aim view) and the centre crosshair is the aim.
         if (EntityUsable(ped)) {
@@ -2610,17 +2605,24 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
             // AimPoseManual=0: automatic selection from the target elevation bands below (old behaviour).
             static int vlevel = 0;
             static int hdir = 0;
-            static bool prevDpadUp = false, prevDpadDown = false, prevDpadLeft = false, prevDpadRight = false;
+            static bool prevPoseUp = false, prevPoseDown = false, prevPoseLeft = false, prevPoseRight = false;
             if (g_cfg.aimPoseManual) {
-                const bool pUp = (havePad && (pad.buttons & XINPUT_GAMEPAD_DPAD_UP) != 0) || (focus && KeyDown(VK_UP));
-                const bool pDown = (havePad && (pad.buttons & XINPUT_GAMEPAD_DPAD_DOWN) != 0) || (focus && KeyDown(VK_DOWN));
-                const bool pLeft = (havePad && (pad.buttons & XINPUT_GAMEPAD_DPAD_LEFT) != 0) || (focus && KeyDown(VK_LEFT));
-                const bool pRight = (havePad && (pad.buttons & XINPUT_GAMEPAD_DPAD_RIGHT) != 0) || (focus && KeyDown(VK_RIGHT));
-                if (pUp && !prevDpadUp) { if (vlevel < 2) vlevel += 1; }
-                if (pDown && !prevDpadDown) { if (vlevel > -2) vlevel -= 1; }
-                if (pLeft && !prevDpadLeft) { hdir = (hdir == -1) ? 0 : -1; }
-                if (pRight && !prevDpadRight) { hdir = (hdir == 1) ? 0 : 1; }
-                prevDpadUp = pUp; prevDpadDown = pDown; prevDpadLeft = pLeft; prevDpadRight = pRight;
+                // Vertical: controller B = up, X = down (face buttons always reach plugins; D-pad bits did not arrive
+                // from the pad on this setup) or keyboard Arrow Up / Arrow Down.
+                // Side: LB / RB or D-pad Left / Right, or keyboard Arrow Left / Right.
+                const bool pUp = (havePad && ((pad.buttons & XINPUT_GAMEPAD_B) != 0 || (pad.buttons & XINPUT_GAMEPAD_DPAD_UP) != 0)) ||
+                                 (focus && (KeyDown(VK_UP) || KeyDown(VK_PRIOR)));
+                const bool pDown = (havePad && ((pad.buttons & XINPUT_GAMEPAD_X) != 0 || (pad.buttons & XINPUT_GAMEPAD_DPAD_DOWN) != 0)) ||
+                                   (focus && (KeyDown(VK_DOWN) || KeyDown(VK_NEXT)));
+                const bool pLeft = (havePad && ((pad.buttons & XINPUT_GAMEPAD_LEFT_SHOULDER) != 0 || (pad.buttons & XINPUT_GAMEPAD_DPAD_LEFT) != 0)) ||
+                                   (focus && KeyDown(VK_LEFT));
+                const bool pRight = (havePad && ((pad.buttons & XINPUT_GAMEPAD_RIGHT_SHOULDER) != 0 || (pad.buttons & XINPUT_GAMEPAD_DPAD_RIGHT) != 0)) ||
+                                    (focus && KeyDown(VK_RIGHT));
+                if (pUp && !prevPoseUp) { if (vlevel < 2) vlevel += 1; }
+                if (pDown && !prevPoseDown) { if (vlevel > -2) vlevel -= 1; }
+                if (pLeft && !prevPoseLeft) { hdir = (hdir == -1) ? 0 : -1; }
+                if (pRight && !prevPoseRight) { hdir = (hdir == 1) ? 0 : 1; }
+                prevPoseUp = pUp; prevPoseDown = pDown; prevPoseLeft = pLeft; prevPoseRight = pRight;
                 if (!wasAimHold) { wasAimHold = true; smoothElev = elevDeg; }
             } else if (!wasAimHold) {
                 wasAimHold = true;
@@ -2737,7 +2739,7 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
         drawRect(cx - 0.011f, cy - 0.0013f, 0.022f, 0.0026f, 0xFFFFFFFFu);
         drawRect(cx - 0.0013f, cy - 0.011f, 0.0026f, 0.022f, 0xFFFFFFFFu);
         if (g_cfg.aimPoseManual)
-            drawText("Aim pose: D-pad / Arrows  Up-Down = level,  Left-Right = side", 0.5f, 0.952f, 0.014f, 0xFFFFFFC0u, 1);
+            drawText("Aim pose: B / X (or Arrows Up-Down) = level,  LB / RB (or Arrows Left-Right) = side", 0.5f, 0.952f, 0.014f, 0xFFFFFFC0u, 1);
     }
 }
 
