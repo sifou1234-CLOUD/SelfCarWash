@@ -64,7 +64,7 @@ static const WasherModelEntry kWasherModels[] = {
 struct Config {
     int holdMs = 400;
     int requireOwnedVehicle = 1;  // 1 = take the washer from the trunk only of the player's own/registered vehicles
-    int sectionDirtMode = 0;      // 0 = global dirt steps per finished section; 1 = localized dirt splashes on the still-dirty sections
+    int sectionDirtMode = 1;      // 1 = localized dirt splashes on the still-dirty sections (clean section looks clean); 0 = global dirt steps
     float storeRadius = 3.5f;     // metres from a shop counter / cashier / store prop while on foot
     float carRadius = 3.5f;       // metres from the last driven vehicle to take the washer from the trunk
     float sprayDistance = 8.0f;   // max metres from the car that the spray reaches
@@ -368,8 +368,8 @@ static void EnsureIniTemplate() {
         "; SpentCash = tracked cash spending for the purchase (written by the plugin; subtracted from the wallet\r\n"
         ";             reading, because this build's natives.h has no cash-debit native).\r\n"
         "; HoldModeMs = milliseconds A / INPUT_FRONTEND_ACCEPT must be held (default 400).\r\n"
-        "; SectionDirtMode = 0 (default): car dirt level steps down per finished 25% section (1.0 -> 0.75 -> 0.50 -> 0.25 -> 0).\r\n"
-        ";   1 = experimental localized dirt splashes on the still-dirty sections (clean quarter visibly clean).\r\n"
+        "; SectionDirtMode = 1 (default): localized dirt splashes on the still-dirty sections (a cleaned 25% section looks clean).\r\n"
+        ";   0 = car dirt level steps down per finished 25% section (1.0 -> 0.75 -> 0.50 -> 0.25 -> 0).\r\n"
         "; RequireOwnedVehicle = 1 (default): take the pressure washer out of the trunk only of your own registered / owned\r\n"
         ";   vehicles (stolen / random cars are refused with a message). 0 = allow any last driven vehicle.\r\n"
         "; StoreRadius = metres from a store counter / till / cashier / 24-7 shop prop to buy while on foot (default 3.5).\r\n"
@@ -446,7 +446,7 @@ static void EnsureIniTemplate() {
         "SpentCash=0\r\n"
         "HoldModeMs=400\r\n"
         "RequireOwnedVehicle=1\r\n"
-        "SectionDirtMode=0\r\n"
+        "SectionDirtMode=1\r\n"
         "StoreRadius=3.5\r\n"
         "CarRadius=3.5\r\n"
         "SprayDistance=8.0\r\n"
@@ -546,7 +546,7 @@ static void LoadConfig() {
     g_spentCash = ReadIniInt(L"SpentCash", 0, 0, 2000000000);
     g_cfg.holdMs = ReadIniInt(L"HoldModeMs", 400, 100, 3000);
     g_cfg.requireOwnedVehicle = ReadIniInt(L"RequireOwnedVehicle", 1, 0, 1);
-    g_cfg.sectionDirtMode = ReadIniInt(L"SectionDirtMode", 0, 0, 1);
+    g_cfg.sectionDirtMode = ReadIniInt(L"SectionDirtMode", 1, 0, 1);
     g_cfg.storeRadius = ReadIniFloat(L"StoreRadius", 3.5f, 1.0f, 15.0f);
     g_cfg.carRadius = ReadIniFloat(L"CarRadius", 3.5f, 1.5f, 15.0f);
     g_cfg.sprayDistance = ReadIniFloat(L"SprayDistance", 8.0f, 2.0f, 25.0f);
@@ -1137,9 +1137,53 @@ static Vector3 ComputeAimDirFrom(const Vector3& from) {
     return f;
 }
 
+// Section hit by the camera aim ray on an oriented box around the car: 0 front-left, 1 front-right, 2 rear-left,
+// 3 rear-right, -1 if the ray does not hit the car. Local axes: forward (vehicle fwd), right = (fwd.y, -fwd.x), up.
+static int AimSectionOnVehicle(Entity veh, const Vector3& camPos, const Vector3& camDir) {
+    if (!EntityUsable(veh) || !FiniteVec(camPos) || !FiniteVec(camDir)) return -1;
+    const Vector3 vc = ENTITY::GET_ENTITY_COORDS(veh, TRUE);
+    if (!FiniteVec(vc)) return -1;
+    Vector3 fwd = ENTITY::GET_ENTITY_FORWARD_VECTOR(veh);
+    const float fl = std::sqrt(fwd.x * fwd.x + fwd.y * fwd.y);
+    if (fl > 0.001f && FiniteVec(fwd)) { fwd.x /= fl; fwd.y /= fl; } else { fwd = MakeVec(0.0f, 1.0f, 0.0f); }
+    const Vector3 right = MakeVec(fwd.y, -fwd.x, 0.0f);
+    const Vector3 center = MakeVec(vc.x, vc.y, vc.z + 0.65f);
+    const float ox = camPos.x - center.x, oy = camPos.y - center.y, oz = camPos.z - center.z;
+    const float o[3] = { ox * right.x + oy * right.y, ox * fwd.x + oy * fwd.y, oz };
+    const float d[3] = { camDir.x * right.x + camDir.y * right.y, camDir.x * fwd.x + camDir.y * fwd.y, camDir.z };
+    const float h[3] = { 0.95f, 2.25f, 0.85f };   // half width, half length, half height of the car box
+    float tmin = -1e9f, tmax = 1e9f;
+    for (int i = 0; i < 3; ++i) {
+        if (std::fabs(d[i]) < 1e-6f) {
+            if (o[i] < -h[i] || o[i] > h[i]) return -1;
+        } else {
+            float t1 = (-h[i] - o[i]) / d[i], t2 = (h[i] - o[i]) / d[i];
+            if (t1 > t2) { const float tt = t1; t1 = t2; t2 = tt; }
+            if (t1 > tmin) tmin = t1;
+            if (t2 < tmax) tmax = t2;
+            if (tmin > tmax) return -1;
+        }
+    }
+    float t = tmin > 0.05f ? tmin : tmax;
+    if (t <= 0.05f) return -1;
+    const float lx = o[0] + d[0] * t;   // right offset (positive = vehicle right)
+    const float lf = o[1] + d[1] * t;   // forward offset (positive = front)
+    const bool front = lf >= 0.0f;
+    const bool rightSide = lx >= 0.0f;
+    return (front ? 0 : 2) + (rightSide ? 1 : 0);
+}
+
 // Point on the wash vehicle that the gameplay camera is pointing at: the point on the camera look ray closest to the
 // vehicle centre (same target the water is aimed at). Fallback (no vehicle): 10 m along the camera ray. Used to pick
 // which of the 4 car sections (front/rear x left/right) the spray cleans.
+static Vector3 ComputeCameraForwardRaw() {
+    const Vector3 cr = CAM::GET_GAMEPLAY_CAM_ROT(2);
+    float rx = cr.x;
+    if (!(rx == rx)) rx = 0.0f;
+    const float rz = cr.z;
+    return MakeVec(-std::sin(rz) * std::cos(rx), std::cos(rz) * std::cos(rx), std::sin(rx));
+}
+
 static Vector3 ComputeAimTargetPoint() {
     const Vector3 f = ComputeCameraForward();
     const Vector3 cam = CAM::GET_GAMEPLAY_CAM_COORD();
@@ -2743,10 +2787,18 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
             const float fl = std::sqrt(fwd.x * fwd.x + fwd.y * fwd.y);
             if (fl > 0.001f && FiniteVec(fwd)) { fwd.x /= fl; fwd.y /= fl; } else { fwd = MakeVec(0.0f, 1.0f, 0.0f); }
             const Vector3 ap = ComputeAimTargetPoint();
-            const float rx = ap.x - vc.x, ry = ap.y - vc.y;
-            const bool front = (rx * fwd.x + ry * fwd.y) >= 0.0f;          // local +forward = front half
-            const bool right = (rx * fwd.y - ry * fwd.x) >= 0.0f;          // local right axis = (fwd.y, -fwd.x)
-            g_sprayQuad = (front ? 0 : 2) + (right ? 1 : 0);
+            {
+                const Vector3 camP = CAM::GET_GAMEPLAY_CAM_COORD();
+                const Vector3 camD = ComputeCameraForwardRaw();
+                int hitQ = AimSectionOnVehicle(washVeh, camP, camD);
+                if (hitQ < 0) {
+                    const float rx = ap.x - vc.x, ry = ap.y - vc.y;
+                    const bool front = (rx * fwd.x + ry * fwd.y) >= 0.0f;
+                    const bool right = (rx * fwd.y - ry * fwd.x) >= 0.0f;
+                    hitQ = (front ? 0 : 2) + (right ? 1 : 0);
+                }
+                g_sprayQuad = hitQ;
+            }
             static const char* kSectionNames[4] = { "front-left", "front-right", "rear-left", "rear-right" };
             if (g_sprayQuad != g_loggedSprayQuad) {
                 g_loggedSprayQuad = g_sprayQuad;
@@ -2776,7 +2828,7 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
                 static int lastPaintedDone = -1;
                 static ULONGLONG lastPaint = 0;
                 const ULONGLONG pnow = GetTickCount64();
-                if (doneSections != lastPaintedDone || pnow - lastPaint > 500) {
+                if (doneSections != lastPaintedDone || pnow - lastPaint > 1500) {
                     lastPaintedDone = doneSections;
                     lastPaint = pnow;
                     vh::invoke<void>(0x64F3F1110638A77Eull, washVeh);   // clear all dirt/mud/localized channels
@@ -2788,12 +2840,15 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
                     const float rgtx = fwd.y, rgty = -fwd.x;
                     for (int q = 0; q < 4; ++q) {
                         if (g_quadClean[q] >= 24.95f) continue;
-                        const float fs = (q < 2) ? 0.9f : -0.9f;
-                        const float rs = (q % 2 == 1) ? 0.8f : -0.8f;
-                        const Vector3 sp = MakeVec(vc.x + fwd.x * fs + rgtx * rs, vc.y + fwd.y * fs + rgty * rs, vc.z + 0.45f);
                         float amt = (25.0f - g_quadClean[q]) / 25.0f;
-                        if (amt < 0.15f) amt = 0.15f;
-                        vh::invoke<void>(0xB9B374CC2F030170ull, washVeh, sp, amt, TRUE);   // _TRIGGER_LOCALIZED_DIRT_AT_COORD
+                        if (amt < 0.2f) amt = 0.2f;
+                        const float fOff[2] = { (q < 2) ? 0.60f : -0.60f, (q < 2) ? 1.70f : -1.70f };
+                        const float rOff[2] = { (q % 2 == 1) ? 0.25f : -0.25f, (q % 2 == 1) ? 0.75f : -0.75f };
+                        const float zOff[2] = { 0.35f, 0.80f };
+                        for (int a = 0; a < 2; ++a) for (int b = 0; b < 2; ++b) for (int c = 0; c < 2; ++c) {
+                            const Vector3 sp = MakeVec(vc.x + fwd.x * fOff[a] + rgtx * rOff[b], vc.y + fwd.y * fOff[a] + rgty * rOff[b], vc.z + zOff[c]);
+                            vh::invoke<void>(0xB9B374CC2F030170ull, washVeh, sp, amt, TRUE);   // _TRIGGER_LOCALIZED_DIRT_AT_COORD
+                        }
                     }
                 }
             } else {
