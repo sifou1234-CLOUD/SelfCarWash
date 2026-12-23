@@ -2060,7 +2060,9 @@ static void DrawPrompt(const char* text, float progress, const char* sub) {
 }
 
 static void DrawStatus() {
-    if (g_status.empty() || GetTickCount64() >= g_statusUntil) return;
+    // Green instructional status lines removed (they told the player which buttons to press while holding).
+    // Only error statuses (red) are still shown.
+    if (g_status.empty() || !g_statusErr || GetTickCount64() >= g_statusUntil) return;
     const float size = 0.022f;
     float w = MeasureTextW(g_status.c_str(), size);
     if (!(w > 0.0f) || w > 0.95f) w = 0.55f;
