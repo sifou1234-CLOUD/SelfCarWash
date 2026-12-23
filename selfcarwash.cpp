@@ -138,6 +138,8 @@ static uint64_t g_trunkWasherModel = 0;
 static const uint64_t kTrunkWasherModelKey = 0x2F30DF7852041464ull;  // prop_am_pressurewasher_electric_01a (64-bit key from OpenSix)
 static bool g_holdingWand = false;
 static float g_dirtLevel = 100.0f;  // tracked vehicle dirt level 100 (dirty) -> 0 (clean)
+static float g_startDirtLevel = 1.0f; // real dirt (0..1) the car had when the wash started (never add dirt above this)
+static bool g_finalCleanDone = false; // final deep-clean level (_RESET_ALL_VEHICLE_DIRT) applied for this wash
 static bool g_spotlessAnnounced = false;
 static bool g_sprayLogged = false;
 static uint64_t g_ptfxHandle = 0;         // active looped water spray PTFX handle: FULL 64-bit handle returned by the start native
@@ -1716,6 +1718,8 @@ static void GiveWandToPed(Entity ped, Entity trunkVeh) {
         // first spray). GET_VEHICLE_DIRT_LEVEL is 0 clean .. 1 dirty; the tracked percent follows it.
         const float curDirt = ReadVehicleDirtLevel(trunkVeh);
         g_dirtLevel = curDirt * 100.0f;
+        g_startDirtLevel = curDirt;
+        g_finalCleanDone = false;
         g_spotlessAnnounced = g_dirtLevel <= 0.05f;
         g_sprayLogged = false;
         char l[420];
@@ -2667,11 +2671,21 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
             if (g_dirtLevel <= 0.05f) stageLevel = 0.0f;
             else if (g_dirtLevel <= 34.0f) stageLevel = 0.30f;
             else if (g_dirtLevel <= 67.0f) stageLevel = 0.60f;
+            // Never put MORE dirt on than the car had when the wash started (partial-dirt cars stepped up before)
+            if (g_startDirtLevel > 0.0f && stageLevel > g_startDirtLevel) stageLevel = g_startDirtLevel;
             VEHICLE::SET_VEHICLE_DIRT_LEVEL(washVeh, stageLevel);
             if (stageLevel <= 0.05f) {
                 GRAPHICS::WASH_DECALS_FROM_VEHICLE(washVeh, 100.0f);
                 const Vector3 vc = ENTITY::GET_ENTITY_COORDS(washVeh, FALSE);
-                GRAPHICS::WASH_DECALS_IN_RANGE(vc, 6.0f, 1.0f);  // try to wash wheel/tyre decals too
+                GRAPHICS::WASH_DECALS_IN_RANGE(vc, 6.0f, 1.0f);  // wash wheel/tyre decals too
+                // FINAL DEEP-CLEAN LEVEL: zero every dirt channel the staged dirt level alone leaves behind (exterior,
+                // interior, mud, localized dirt / baked decal channels) once when the wash reaches 100%.
+                if (!g_finalCleanDone) {
+                    g_finalCleanDone = true;
+                    vh::invoke<void>(0x64F3F1110638A77Eull, washVeh);   // VEHICLE::_RESET_ALL_VEHICLE_DIRT
+                    VEHICLE::SET_VEHICLE_DIRT_LEVEL(washVeh, 0.0f);
+                    logLine("SelfCarWash: final deep-clean level: _RESET_ALL_VEHICLE_DIRT (exterior+interior+mud+localized dirt) + dirt 0 -> 100% clean");
+                }
             }
         }
         if (g_dirtLevel <= 0.05f && !g_spotlessAnnounced) {
