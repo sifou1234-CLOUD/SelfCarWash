@@ -399,10 +399,7 @@ static void EnsureIniTemplate() {
         "; AimGunMode = 0 (default): our pressure-washer clip hold/animation (pose clips + manual pose controls).\r\n"
         ";   1 = experimental real gun-aim mode: game weapon-aim pose drives the arms continuously (no clip poses).\r\n"
         "; AimWeaponHash = 0: use the player's currently equipped weapon (hidden) for the aim pose; or a weapon hash.\r\n"
-        "; AimPoseManual = 1: the aim pose stays fixed where you put it; while aiming (LT/RMB) press B / X (or Arrow\r\n"
-        ";   Up/Down, PageUp/PageDown) to step the vertical pose down/down-idle/middle/up-idle/up and LB / RB (or\r\n"
-        ";   D-pad Left/Right, Arrow Left/Right) to toggle the left/right 90/45 pose. Camera and water remain free aim.\r\n"
-        ";   0 = auto pose from the target elevation bands below.\r\n"
+        "; AimPoseManual = 1: the aim pose stays fixed where you put it; while aiming (LT/RMB) HOLD R3 + Right Stick:\r\n";   Up/Down steps the vertical pose (down / idle_down / middle / idle_up / up), Left/Right toggles the side\r\n";   pose. A plain R3 click cycles the vertical pose up (wraps from up to down). Camera look is blocked while\r\n";   R3 is held. Keyboard: Arrow Up/Down = level, Arrow Left/Right = side. 0 = auto pose from elevation bands.\r\n"
         ";   Pose switches play the new clip directly over the old one (no stop/clear) so the arms blend between poses;\r\n"
         ";   the next level is taken one step at a time, so up/down runs through the middle clips in order.\r\n"
         "; AimClipIdle=aim_idle_jason\r\n"
@@ -2638,24 +2635,40 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
             // AimPoseManual=0: automatic selection from the target elevation bands below (old behaviour).
             static int vlevel = 0;
             static int hdir = 0;
-            static bool prevPoseUp = false, prevPoseDown = false, prevPoseLeft = false, prevPoseRight = false;
+            static bool prevR3 = false, prevR3StickUp = false, prevR3StickDown = false, prevR3StickLeft = false, prevR3StickRight = false;
+            static bool r3MovedStick = false;
             if (g_cfg.aimPoseManual) {
-                // Vertical: controller B = up, X = down (face buttons always reach plugins; D-pad bits did not arrive
-                // from the pad on this setup) or keyboard Arrow Up / Arrow Down.
-                // Side: LB / RB or D-pad Left / Right, or keyboard Arrow Left / Right.
-                const bool pUp = (havePad && ((pad.buttons & XINPUT_GAMEPAD_B) != 0 || (pad.buttons & XINPUT_GAMEPAD_DPAD_UP) != 0)) ||
-                                 (focus && (KeyDown(VK_UP) || KeyDown(VK_PRIOR)));
-                const bool pDown = (havePad && ((pad.buttons & XINPUT_GAMEPAD_X) != 0 || (pad.buttons & XINPUT_GAMEPAD_DPAD_DOWN) != 0)) ||
-                                   (focus && (KeyDown(VK_DOWN) || KeyDown(VK_NEXT)));
-                const bool pLeft = (havePad && ((pad.buttons & XINPUT_GAMEPAD_LEFT_SHOULDER) != 0 || (pad.buttons & XINPUT_GAMEPAD_DPAD_LEFT) != 0)) ||
-                                   (focus && KeyDown(VK_LEFT));
-                const bool pRight = (havePad && ((pad.buttons & XINPUT_GAMEPAD_RIGHT_SHOULDER) != 0 || (pad.buttons & XINPUT_GAMEPAD_DPAD_RIGHT) != 0)) ||
-                                    (focus && KeyDown(VK_RIGHT));
-                if (pUp && !prevPoseUp) { if (vlevel < 2) vlevel += 1; }
-                if (pDown && !prevPoseDown) { if (vlevel > -2) vlevel -= 1; }
-                if (pLeft && !prevPoseLeft) { hdir = (hdir == -1) ? 0 : -1; }
-                if (pRight && !prevPoseRight) { hdir = (hdir == 1) ? 0 : 1; }
-                prevPoseUp = pUp; prevPoseDown = pDown; prevPoseLeft = pLeft; prevPoseRight = pRight;
+                // R3 (right thumbstick click) moves the aim pose instead of B/X:
+                //   R3 click (no stick movement)        = cycle vertical pose up (middle -> idle_up -> up -> down -> idle_down -> middle)
+                //   hold R3 + right stick up / down      = step the vertical pose up / down
+                //   hold R3 + right stick left / right   = toggle the left / right side pose
+                // While R3 is held the camera look (control actions 1/2) is blocked so the stick only moves the pose.
+                const bool r3Down = havePad && (pad.buttons & XINPUT_GAMEPAD_RIGHT_THUMB) != 0;
+                const int stickY = havePad ? (int)pad.thumbRY : 0;
+                const int stickX = havePad ? (int)pad.thumbRX : 0;
+                if (r3Down) {
+                    PAD::DISABLE_CONTROL_ACTION(0, 1, TRUE);   // INPUT_LOOK_LR
+                    PAD::DISABLE_CONTROL_ACTION(0, 2, TRUE);   // INPUT_LOOK_UD
+                    const bool sUp = stickY > 12000, sDown = stickY < -12000;
+                    const bool sLeft = stickX < -12000, sRight = stickX > 12000;
+                    if ((sUp || sDown || sLeft || sRight) && stickY > -6000 && stickY < 6000) r3MovedStick = r3MovedStick;
+                    if (sUp && !prevR3StickUp) { if (vlevel < 2) vlevel += 1; r3MovedStick = true; }
+                    if (sDown && !prevR3StickDown) { if (vlevel > -2) vlevel -= 1; r3MovedStick = true; }
+                    if (sLeft && !prevR3StickLeft) { hdir = (hdir == -1) ? 0 : -1; r3MovedStick = true; }
+                    if (sRight && !prevR3StickRight) { hdir = (hdir == 1) ? 0 : 1; r3MovedStick = true; }
+                    prevR3StickUp = sUp; prevR3StickDown = sDown; prevR3StickLeft = sLeft; prevR3StickRight = sRight;
+                } else {
+                    prevR3StickUp = prevR3StickDown = prevR3StickLeft = prevR3StickRight = false;
+                    if (prevR3 && !r3MovedStick) {
+                        // plain R3 click: next vertical pose up, wrapping from up (+2) round to down (-2)
+                        vlevel = (vlevel >= 2) ? -2 : vlevel + 1;
+                    }
+                    r3MovedStick = false;
+                }
+                prevR3 = r3Down;
+                // keyboard fallback (arrow keys / PgUp-PgDn), B/X removed
+                if (focus && (KeyDown(VK_UP) || KeyDown(VK_PRIOR))) { static bool pk = false; const bool k = KeyDown(VK_UP) || KeyDown(VK_PRIOR); if (k && !pk && vlevel < 2) vlevel += 1; pk = k; }
+                if (focus && (KeyDown(VK_DOWN) || KeyDown(VK_NEXT))) { static bool pk2 = false; const bool k2 = KeyDown(VK_DOWN) || KeyDown(VK_NEXT); if (k2 && !pk2 && vlevel > -2) vlevel -= 1; pk2 = k2; }
                 if (!wasAimHold) { wasAimHold = true; smoothElev = elevDeg; }
             } else if (!wasAimHold) {
                 wasAimHold = true;
@@ -2772,7 +2785,7 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
         drawRect(cx - 0.011f, cy - 0.0013f, 0.022f, 0.0026f, 0xFFFFFFFFu);
         drawRect(cx - 0.0013f, cy - 0.011f, 0.0026f, 0.022f, 0xFFFFFFFFu);
         if (g_cfg.aimPoseManual && !g_cfg.aimGunMode)
-            drawText("Aim pose: B / X (or Arrows Up-Down) = level,  LB / RB (or Arrows Left-Right) = side", 0.5f, 0.952f, 0.014f, 0xFFFFFFC0u, 1);
+            drawText("Aim pose: hold R3 + Right Stick (Up/Down = level, Left/Right = side)  |  R3 click = next level", 0.5f, 0.952f, 0.014f, 0xFFFFFFC0u, 1);
     }
 }
 
