@@ -137,7 +137,11 @@ static bool g_carryMachineActive = false;      // whole machine picked up in fro
 static uint64_t g_trunkWasherModel = 0;
 static const uint64_t kTrunkWasherModelKey = 0x2F30DF7852041464ull;  // prop_am_pressurewasher_electric_01a (64-bit key from OpenSix)
 static bool g_holdingWand = false;
-static float g_dirtLevel = 100.0f;  // tracked vehicle dirt level 100 (dirty) -> 0 (clean)
+static float g_dirtLevel = 100.0f;  // tracked vehicle dirt level 100 (dirty) -> 0 (clean) (100 - sum of section cleanliness)
+// 4 car sections, each worth 25% of the total cleanliness: 0 = front-left, 1 = front-right, 2 = rear-left, 3 = rear-right
+static float g_quadClean[4] = { 25.0f, 25.0f, 25.0f, 25.0f };
+static int g_sprayQuad = -1;         // section the aim point is on while spraying (-1 not spraying)
+static int g_loggedSprayQuad = -1;
 static float g_startDirtLevel = 1.0f; // real dirt (0..1) the car had when the wash started (never add dirt above this)
 static bool g_finalCleanDone = false; // final deep-clean level (_RESET_ALL_VEHICLE_DIRT) applied for this wash
 static bool g_spotlessAnnounced = false;
@@ -1128,6 +1132,28 @@ static Vector3 ComputeAimDirFrom(const Vector3& from) {
     return f;
 }
 
+// Point on the wash vehicle that the gameplay camera is pointing at: the point on the camera look ray closest to the
+// vehicle centre (same target the water is aimed at). Fallback (no vehicle): 10 m along the camera ray. Used to pick
+// which of the 4 car sections (front/rear x left/right) the spray cleans.
+static Vector3 ComputeAimTargetPoint() {
+    const Vector3 f = ComputeCameraForward();
+    const Vector3 cam = CAM::GET_GAMEPLAY_CAM_COORD();
+    if (!FiniteVec(f) || !FiniteVec(cam)) return MakeVec(0.0f, 0.0f, 0.0f);
+    const Vector3 fallback = MakeVec(cam.x + f.x * 10.0f, cam.y + f.y * 10.0f, cam.z + f.z * 10.0f);
+    Entity veh = EntityUsable(g_trunkVeh) ? g_trunkVeh : (EntityUsable(g_lastVehicle) ? g_lastVehicle : Entity{});
+    if (!EntityUsable(veh)) return fallback;
+    const Vector3 vc = ENTITY::GET_ENTITY_COORDS(veh, TRUE);
+    if (!FiniteVec(vc)) return fallback;
+    const Vector3 center = MakeVec(vc.x, vc.y, vc.z + 0.70f);
+    const float ocx = center.x - cam.x, ocy = center.y - cam.y, ocz = center.z - cam.z;
+    const float tca = ocx * f.x + ocy * f.y + ocz * f.z;
+    if (tca <= 0.3f) return fallback;
+    float t = tca;
+    if (t < 1.0f) t = 1.0f;
+    if (t > 20.0f) t = 20.0f;
+    return MakeVec(cam.x + f.x * t, cam.y + f.y * t, cam.z + f.z * t);
+}
+
 // Euler rotation for the at-coord effect so its jet points along world direction d. The looped power-washer effect
 // sprays along its local +X axis (rot 0,0,0 with the camera facing +Y sprayed world +X = screen right), so for
 // R = Rz(z)*Ry(y)*Rx(x) on (1,0,0) we need y = -asin(d.z), z = atan2(d.y, d.x), x = 0.
@@ -1725,6 +1751,10 @@ static void GiveWandToPed(Entity ped, Entity trunkVeh) {
         // first spray). GET_VEHICLE_DIRT_LEVEL is 0 clean .. 1 dirty; the tracked percent follows it.
         const float curDirt = ReadVehicleDirtLevel(trunkVeh);
         g_dirtLevel = curDirt * 100.0f;
+        const float initClean = (100.0f - g_dirtLevel) * 0.25f;   // split the car's current cleanliness over 4 sections
+        for (int q = 0; q < 4; ++q) g_quadClean[q] = initClean;
+        g_sprayQuad = -1;
+        g_loggedSprayQuad = -1;
         g_startDirtLevel = curDirt;
         g_finalCleanDone = false;
         g_spotlessAnnounced = g_dirtLevel <= 0.05f;
@@ -2095,8 +2125,26 @@ static void DrawCleanlinessHud(float cleanliness, bool spraying, bool spotless) 
     char t[32] = {};
     std::snprintf(t, sizeof(t), "%.0f%%", cleanliness);
     drawText(t, x + 0.016f, y + 0.036f, 0.046f, 0xFFFFFFFFu, 0);
-    drawText(spotless ? "Your vehicle is spotless" : (spraying ? "Washing..." : "Hold LT + RT to wash"),
-             x + 0.016f, y + 0.090f, 0.014f, 0x8FA3B8FFu, 0);
+    char sub[72] = {};
+    if (spotless) std::snprintf(sub, sizeof(sub), "Your vehicle is spotless");
+    else if (spraying && g_sprayQuad >= 0) {
+        static const char* kSec[4] = { "front-left", "front-right", "rear-left", "rear-right" };
+        std::snprintf(sub, sizeof(sub), "Washing %s  (%d%%)", kSec[g_sprayQuad], (int)(g_quadClean[g_sprayQuad] * 4.0f));
+    } else std::snprintf(sub, sizeof(sub), "Hold LT + RT to wash each section");
+    drawText(sub, x + 0.016f, y + 0.090f, 0.014f, 0x8FA3B8FFu, 0);
+    // 2x2 section grid (front-left / front-right top row, rear-left / rear-right bottom row), each fill = 0..25%
+    {
+        const float cw = 0.020f, ch = 0.016f, cg = 0.004f;
+        const float gx = x + w - 0.016f - (cw * 2.0f + cg), gy = y + 0.036f;
+        for (int q = 0; q < 4; ++q) {
+            const float qx = gx + (q % 2) * (cw + cg), qy = gy + (q / 2) * (ch + cg);
+            float f = g_quadClean[q] / 25.0f; if (f < 0.0f) f = 0.0f; if (f > 1.0f) f = 1.0f;
+            if (spraying && q == g_sprayQuad) drawRect(qx - 0.002f, qy - 0.002f, cw + 0.004f, ch + 0.004f, 0xFFFFFFFFu);
+            drawRect(qx, qy, cw, ch, 0x1B2532FFu);
+            if (f > 0.0f) drawRect(qx, qy, cw * f, ch, accent);
+            if (q % 2 == 1) drawRect(qx - cg * 0.5f, qy, 0.0008f, ch, 0x00000066u);
+        }
+    }
     float p = cleanliness * 0.01f;
     if (p < 0.0f) p = 0.0f;
     if (p > 1.0f) p = 1.0f;
@@ -2682,19 +2730,43 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
             logLine(l);
         }
         EnsureSprayPtfx(ped, g_wandObj, "spray");
-        g_dirtLevel -= g_cfg.dirtPerSecond * dt;
-        if (g_dirtLevel < 0.0f) g_dirtLevel = 0.0f;
-        // Staged cleaning: with DirtPerSecond=3.3 the 30 s ramp crosses three thresholds -> every ~10 s the dirt
-        // level visibly drops one step (15/10 dirty -> 10 -> 4 -> 0 clean + decal wash).
+        // ---- 4-section cleaning: FRONT-LEFT (0), FRONT-RIGHT (1), REAR-LEFT (2), REAR-RIGHT (3). Only the section
+        // under the aim point cleans; each section holds 25% of the total cleanliness. Aim at each one to reach 100%.
         {
-            float stageLevel = 1.0f;        // 0..1 normalized range (values >1 clamp to fully dirty)
-            if (g_dirtLevel <= 0.05f) stageLevel = 0.0f;
-            else if (g_dirtLevel <= 34.0f) stageLevel = 0.30f;
-            else if (g_dirtLevel <= 67.0f) stageLevel = 0.60f;
-            // Never put MORE dirt on than the car had when the wash started (partial-dirt cars stepped up before)
+            const Vector3 vc = ENTITY::GET_ENTITY_COORDS(washVeh, TRUE);
+            Vector3 fwd = ENTITY::GET_ENTITY_FORWARD_VECTOR(washVeh);
+            const float fl = std::sqrt(fwd.x * fwd.x + fwd.y * fwd.y);
+            if (fl > 0.001f && FiniteVec(fwd)) { fwd.x /= fl; fwd.y /= fl; } else { fwd = MakeVec(0.0f, 1.0f, 0.0f); }
+            const Vector3 ap = ComputeAimTargetPoint();
+            const float rx = ap.x - vc.x, ry = ap.y - vc.y;
+            const bool front = (rx * fwd.x + ry * fwd.y) >= 0.0f;          // local +forward = front half
+            const bool right = (rx * fwd.y - ry * fwd.x) >= 0.0f;          // local right axis = (fwd.y, -fwd.x)
+            g_sprayQuad = (front ? 0 : 2) + (right ? 1 : 0);
+            static const char* kSectionNames[4] = { "front-left", "front-right", "rear-left", "rear-right" };
+            if (g_sprayQuad != g_loggedSprayQuad) {
+                g_loggedSprayQuad = g_sprayQuad;
+                char ql[220];
+                std::snprintf(ql, sizeof(ql), "SelfCarWash: washing section %s (%d%%/%d%%) aim=%.0f,%.0f veh=%.0f,%.0f totalClean=%.0f%%",
+                              kSectionNames[g_sprayQuad], (int)(g_quadClean[g_sprayQuad] * 4.0f), (int)(g_quadClean[g_sprayQuad] * 4.0f),
+                              ap.x, ap.y, vc.x, vc.y, g_quadClean[0] + g_quadClean[1] + g_quadClean[2] + g_quadClean[3]);
+                logLine(ql);
+            }
+            g_quadClean[g_sprayQuad] += g_cfg.dirtPerSecond * dt;
+            if (g_quadClean[g_sprayQuad] > 25.0f) g_quadClean[g_sprayQuad] = 25.0f;
+            float totalClean = 0.0f;
+            for (int q = 0; q < 4; ++q) totalClean += g_quadClean[q];
+            g_dirtLevel = 100.0f - totalClean;
+            if (g_dirtLevel < 0.0f) g_dirtLevel = 0.0f;
+        }
+        // Staged dirt: one visual step per finished section (0 sections closed -> 1.0, 1 -> 0.75, 2 -> 0.50,
+        // 3 -> 0.25, all 4 -> 0.0 + decal wash + final deep clean). Never add dirt above the start level.
+        {
+            int doneSections = 0;
+            for (int q = 0; q < 4; ++q) if (g_quadClean[q] >= 24.95f) ++doneSections;
+            float stageLevel = 1.0f - 0.25f * (float)doneSections;
             if (g_startDirtLevel > 0.0f && stageLevel > g_startDirtLevel) stageLevel = g_startDirtLevel;
             VEHICLE::SET_VEHICLE_DIRT_LEVEL(washVeh, stageLevel);
-            if (stageLevel <= 0.05f) {
+            if (doneSections >= 4) {
                 GRAPHICS::WASH_DECALS_FROM_VEHICLE(washVeh, 100.0f);
                 const Vector3 vc = ENTITY::GET_ENTITY_COORDS(washVeh, FALSE);
                 GRAPHICS::WASH_DECALS_IN_RANGE(vc, 6.0f, 1.0f);  // wash wheel/tyre decals too
@@ -2721,6 +2793,8 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
             g_statusUntil = now + 5000;
         }
     } else {
+        g_sprayQuad = -1;
+        g_loggedSprayQuad = -1;
         if (g_ptfxHandle != 0) StopSprayPtfx();
     }
 
