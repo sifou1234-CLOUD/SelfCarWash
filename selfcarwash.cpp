@@ -64,7 +64,7 @@ static const WasherModelEntry kWasherModels[] = {
 struct Config {
     int holdMs = 400;
     int requireOwnedVehicle = 1;  // 1 = take the washer from the trunk only of the player's own/registered vehicles
-    int sectionDirtMode = 1;      // 1 = localized dirt splashes on the still-dirty sections (clean section looks clean); 0 = global dirt steps
+    int sectionDirtMode = 0;      // 0 = dirt level steps down per finished section (+ mud/interior scale down with it); 1 = localized dirt splashes (adds a mud layer over the car, experimental)
     float storeRadius = 3.5f;     // metres from a shop counter / cashier / store prop while on foot
     float carRadius = 3.5f;       // metres from the last driven vehicle to take the washer from the trunk
     float sprayDistance = 8.0f;   // max metres from the car that the spray reaches
@@ -370,8 +370,8 @@ static void EnsureIniTemplate() {
         "; SpentCash = tracked cash spending for the purchase (written by the plugin; subtracted from the wallet\r\n"
         ";             reading, because this build's natives.h has no cash-debit native).\r\n"
         "; HoldModeMs = milliseconds A / INPUT_FRONTEND_ACCEPT must be held (default 400).\r\n"
-        "; SectionDirtMode = 1 (default): localized dirt splashes on the still-dirty sections (a cleaned 25% section looks clean).\r\n"
-        ";   0 = car dirt level steps down per finished 25% section (1.0 -> 0.75 -> 0.50 -> 0.25 -> 0).\r\n"
+        "; SectionDirtMode = 0 (default): dirt level steps down per finished 25% section (1.0 -> 0.75 -> 0.50 -> 0.25 -> 0)\r\n"
+        ";   with mud + interior dirt scaling down with the same remaining dirt fraction. 1 = localized dirt splashes (experimental;\r\n";   paints localized mud over the dirty sections, it can look like a mud layer until all sections are finished).\r\n"
         "; RequireOwnedVehicle = 1 (default): take the pressure washer out of the trunk only of your own registered / owned\r\n"
         ";   vehicles (stolen / random cars are refused with a message). 0 = allow any last driven vehicle.\r\n"
         "; StoreRadius = metres from a store counter / till / cashier / 24-7 shop prop to buy while on foot (default 3.5).\r\n"
@@ -448,7 +448,7 @@ static void EnsureIniTemplate() {
         "SpentCash=0\r\n"
         "HoldModeMs=400\r\n"
         "RequireOwnedVehicle=1\r\n"
-        "SectionDirtMode=1\r\n"
+        "SectionDirtMode=0\r\n"
         "StoreRadius=3.5\r\n"
         "CarRadius=3.5\r\n"
         "SprayDistance=8.0\r\n"
@@ -548,7 +548,7 @@ static void LoadConfig() {
     g_spentCash = ReadIniInt(L"SpentCash", 0, 0, 2000000000);
     g_cfg.holdMs = ReadIniInt(L"HoldModeMs", 400, 100, 3000);
     g_cfg.requireOwnedVehicle = ReadIniInt(L"RequireOwnedVehicle", 1, 0, 1);
-    g_cfg.sectionDirtMode = ReadIniInt(L"SectionDirtMode", 1, 0, 1);
+    g_cfg.sectionDirtMode = ReadIniInt(L"SectionDirtMode", 0, 0, 1);
     g_cfg.storeRadius = ReadIniFloat(L"StoreRadius", 3.5f, 1.0f, 15.0f);
     g_cfg.carRadius = ReadIniFloat(L"CarRadius", 3.5f, 1.5f, 15.0f);
     g_cfg.sprayDistance = ReadIniFloat(L"SprayDistance", 8.0f, 2.0f, 25.0f);
