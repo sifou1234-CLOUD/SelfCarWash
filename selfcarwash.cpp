@@ -113,6 +113,7 @@ struct Config {
     std::string aimClipIdleDownRight = "aim_idle_down_right_45_jason";
     float aimPitchNeutralDeg = -27.0f;  // camera pitch (deg) treated as level / middle aim
     float aimPitchStepDeg = 12.0f;      // pitch width (deg) of each band around neutral
+    float aimPitchHysteresisDeg = 4.0f; // extra pitch beyond a band boundary needed to step to the next level
 };
 static Config g_cfg;
 
@@ -382,6 +383,9 @@ static void EnsureIniTemplate() {
         ";   F5 while holding the wand cycles all 19 boat-minigame clips so you can preview/tune them live.\r\n"
         "; AimPitchNeutralDeg = camera pitch (deg) treated as level / middle aim (default -27).\r\n"
         "; AimPitchStepDeg = pitch width (deg) of each band around neutral (default 12).\r\n"
+        "; AimPitchHysteresisDeg = extra pitch (deg) beyond a band boundary before stepping to the next level (default 4).\r\n"
+        ";   Pose switches play the new clip directly over the old one (no stop/clear) so the arms blend between poses;\r\n"
+        ";   the next level is taken one step at a time, so up/down runs through the middle clips in order.\r\n"
         "; AimClipIdle=aim_idle_jason\r\n"
         "; AimClipIdleUp=aim_idle_up_0_jason\r\n"
         "; AimClipIdleDown=aim_idle_down_0_jason\r\n"
@@ -440,6 +444,7 @@ static void EnsureIniTemplate() {
         "HoldAnimClip=base\r\n"
         "AimPitchNeutralDeg=-27.0\r\n"
         "AimPitchStepDeg=12.0\r\n"
+        "AimPitchHysteresisDeg=4.0\r\n"
         "AimClipIdle=aim_idle_jason\r\n"
         "AimClipIdleUp=aim_idle_up_0_jason\r\n"
         "AimClipIdleDown=aim_idle_down_0_jason\r\n"
@@ -576,6 +581,7 @@ static void LoadConfig() {
     g_cfg.aimClipIdleDownRight = ReadIniClip(L"AimClipIdleDownRight", "aim_idle_down_right_45_jason");
     g_cfg.aimPitchNeutralDeg = ReadIniFloat(L"AimPitchNeutralDeg", -27.0f, -90.0f, 90.0f);
     g_cfg.aimPitchStepDeg = ReadIniFloat(L"AimPitchStepDeg", 12.0f, 2.0f, 45.0f);
+    g_cfg.aimPitchHysteresisDeg = ReadIniFloat(L"AimPitchHysteresisDeg", 4.0f, 0.0f, 15.0f);
     g_cfg.wandOffX = ReadIniFloat(L"WandOffsetX", 0.120f, -2.0f, 2.0f);
     g_cfg.wandOffY = ReadIniFloat(L"WandOffsetY", 0.000f, -2.0f, 2.0f);
     g_cfg.wandOffZ = ReadIniFloat(L"WandOffsetZ", -0.080f, -2.0f, 2.0f);
@@ -732,7 +738,7 @@ constexpr uint64_t kStartPtfxLoopedOnEntityId = 0xECCBF9DEA3198DF7ull;      // S
 constexpr uint64_t kStartPtfxLoopedOnEntityBoneId = 0x57CE79C1E5D77DA6ull;  // START_PARTICLE_FX_LOOPED_ON_ENTITY_BONE
 
 static void StopHoldAnim();
-static bool PlayHoldAnim(Entity ped, const char* why);
+static bool PlayHoldAnim(Entity ped, const char* why, bool clearTasksFirst = true);
 static void ResetWandAimPitchState();
 static bool ApplyWandAttach(Entity ped, Entity obj, int bone, uint32_t boneTag, const char* why);
 
@@ -818,7 +824,7 @@ static void LogPtfxMethodResult(const char* tag, const char* method, uint64_t h,
 struct HoldCand { const char* dict; const char* clip; };
 
 
-static bool PlayHoldAnim(Entity ped, const char* why) {
+static bool PlayHoldAnim(Entity ped, const char* why, bool clearTasksFirst) {
     if (!EntityUsable(ped)) return false;
     const Hash d = Joaat(g_cfg.holdAnimDict.c_str());
     const Hash c = Joaat(g_cfg.holdAnimClip.c_str());
@@ -838,7 +844,12 @@ static bool PlayHoldAnim(Entity ped, const char* why) {
     alignas(16) uint8_t blk[0x100] = {};
     auto put = [&](int at, const void* v, size_t n) { std::memcpy(blk + 8 + at, v, n); };
     const uint32_t ids[2] = { (uint32_t)d, (uint32_t)c };
-    const float one = 1.0f, blend = 0.125f, minusOne = -1.0f;
+    const float one = 1.0f, minusOne = -1.0f;
+    // First pose of an aim session: clear tasks so the hold clip takes over from locomotion/idle, short blend in.
+    // Pose SWITCH while aiming (clearTasksFirst=false): do NOT stop the old clip and do NOT CLEAR_PED_TASKS - just
+    // start the new clip on top of the old one so the engine blends from the current pose into the new one (stopping +
+    // clearing first made the arms drop and pop to the next pose, which looked like a jump with no middle).
+    const float blend = clearTasksFirst ? 0.125f : 0.25f;
     const int32_t forever = -1;
     // Loop word 1 is the proven value that actually shows the pose; CLEAR_PED_TASKS first lets the clip take over.
     const uint64_t loopWord = 1ull;
@@ -849,13 +860,15 @@ static bool PlayHoldAnim(Entity ped, const char* why) {
     put(32, &forever, 4);
     put(48, flags, sizeof(flags));
     put(72, &minusOne, 4);
-    TASK::CLEAR_PED_TASKS(ped, TRUE, FALSE);
+    if (clearTasksFirst) TASK::CLEAR_PED_TASKS(ped, TRUE, FALSE);
     TASK::PLAY_ENTITY_SCRIPTED_ANIM(ped, reinterpret_cast<Any>(blk));
     g_holdAnimPed = ped;
     g_holdAnimDictHash = d;
     g_holdAnimClipHash = c;
     g_holdAnimActive = true;
-    g_holdAnimNextCheck = 0;
+    // Hold off the IS_ENTITY_PLAYING_ANIM watchdog while the new clip blends in (it reports false during the blend
+    // and would otherwise re-apply/restart the pose right in the middle of the transition).
+    g_holdAnimNextCheck = GetTickCount64() + 600;
     // Boat-minigame paired prop animation: while the ped plays "<name>_jason", the wand entity plays "<name>_washer"
     // from the same dictionary. The two clips are authored together (same origin/frame count), so the wand sits in
     // the hands and follows the aim pose; the wand must be detached from the hand for its own clip to drive it.
@@ -887,9 +900,9 @@ static bool PlayHoldAnim(Entity ped, const char* why) {
     const bool playing = ENTITY::IS_ENTITY_PLAYING_ANIM(ped, (int)d, (int)c, 3) != FALSE;
     char l[520];
     std::snprintf(l, sizeof(l),
-        "SelfCarWash: hold anim %s dict=%s(0x%08X) clip=%s(0x%08X) dictLoaded=true waited=%llums upperBody=%d movement=%d loopWord=0x%llX isPlaying=%d",
+        "SelfCarWash: hold anim %s dict=%s(0x%08X) clip=%s(0x%08X) dictLoaded=true waited=%llums clearTasks=%d blend=%.2f loopWord=0x%llX isPlaying=%d",
         why ? why : "start", g_cfg.holdAnimDict.c_str(), (unsigned)d, g_cfg.holdAnimClip.c_str(), (unsigned)c,
-        (unsigned long long)(GetTickCount64() - t0), g_cfg.holdAnimUpperBody, g_cfg.holdAnimMovement,
+        (unsigned long long)(GetTickCount64() - t0), clearTasksFirst ? 1 : 0, blend,
         (unsigned long long)loopWord, playing ? 1 : 0);
     logLine(l);
     return playing;
@@ -971,8 +984,8 @@ static void MonitorHoldAnim(Entity ped, ULONGLONG now) {
                   g_cfg.holdAnimDict.c_str(), g_cfg.holdAnimClip.c_str(), playing ? 1 : 0);
     logLine(l);
     if (!playing) {
-        logLine("SelfCarWash: hold anim stopped -> re-applying");
-        PlayHoldAnim(ped, "re-apply");
+        logLine("SelfCarWash: hold anim stopped -> re-applying (blend, no clear)");
+        PlayHoldAnim(ped, "re-apply", false);
     }
 }
 
@@ -2514,16 +2527,33 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
             // The right-stick X (or camera yaw relative to the body) picks the matching 45-degree diagonal clips;
             // pure left/right (vlevel 0) uses the 90-degree clips.
             const int stickX = havePad ? (int)pad.thumbRX : 0;
-            if (!wasAimHold) { smoothPitch = pitchDeg; wasAimHold = true; }
+            const float step = g_cfg.aimPitchStepDeg > 0.5f ? g_cfg.aimPitchStepDeg : 12.0f;
+            const float hyst = g_cfg.aimPitchHysteresisDeg;
+            // vlevel / hdir persist for the whole aim hold: they only move ONE level at a time and only when rel clears
+            // the boundary by the hysteresis gap, so the pose never flickers on a limit and steps run down/up in order.
+            static int vlevel = 0;
+            static int hdir = 0;
+            if (!wasAimHold) {
+                wasAimHold = true;
+                smoothPitch = pitchDeg;
+                hdir = 0;
+                const float rel0 = pitchDeg - g_cfg.aimPitchNeutralDeg;
+                vlevel = rel0 > 2.0f * step ? 2 : (rel0 > step ? 1 : (rel0 < -2.0f * step ? -2 : (rel0 < -step ? -1 : 0)));
+            }
             smoothPitch += (pitchDeg - smoothPitch) * 0.12f;
             const float rel = smoothPitch - g_cfg.aimPitchNeutralDeg;
-            const float step = g_cfg.aimPitchStepDeg > 0.5f ? g_cfg.aimPitchStepDeg : 12.0f;
-            int vlevel = 0;
-            if (rel > 2.0f * step) vlevel = 2;
-            else if (rel > step) vlevel = 1;
-            else if (rel < -2.0f * step) vlevel = -2;
-            else if (rel < -step) vlevel = -1;
-            const int hdir = (yawDeg > 25.0f || stickX > 9000) ? 1 : ((yawDeg < -25.0f || stickX < -9000) ? -1 : 0);
+            const float upB[5] = { -2.0f * step, -step, step, 2.0f * step, 1e9f };    // boundary above level -2..+2
+            const float downB[5] = { -1e9f, -2.0f * step, -step, step, 2.0f * step }; // boundary below level -2..+2
+            const int vi = vlevel + 2;
+            if (vlevel < 2 && rel > upB[vi] + hyst) vlevel += 1;
+            else if (vlevel > -2 && rel < downB[vi] - hyst) vlevel -= 1;
+            // horizontal hint with its own hysteresis: enter at |stickX| > 11000 / |yaw| > 28 deg, release below 6000 / 14 deg
+            const bool strongR = yawDeg > 28.0f || stickX > 11000;
+            const bool strongL = yawDeg < -28.0f || stickX < -11000;
+            if (strongR) hdir = 1;
+            else if (strongL) hdir = -1;
+            else if (hdir > 0 && yawDeg < 14.0f && stickX < 6000) hdir = 0;
+            else if (hdir < 0 && yawDeg > -14.0f && stickX > -6000) hdir = 0;
             const std::string* clipP = &g_cfg.aimClipIdle;
             if (vlevel == 2) clipP = hdir < 0 ? &g_cfg.aimClipUpLeft : (hdir > 0 ? &g_cfg.aimClipUpRight : &g_cfg.aimClipUp);
             else if (vlevel == 1) clipP = hdir < 0 ? &g_cfg.aimClipIdleUpLeft : (hdir > 0 ? &g_cfg.aimClipIdleUpRight : &g_cfg.aimClipIdleUp);
@@ -2533,17 +2563,22 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
             else if (hdir > 0) clipP = &g_cfg.aimClipRight;
             const std::string& clip = *clipP;
             if (!g_holdAnimActive || g_cfg.holdAnimClip != clip || g_cfg.holdAnimDict != kBoatDict) {
-                if (g_holdAnimActive) StopHoldAnim();
+                // First pose: clear ped tasks so the hold clip takes over. Switching pose while already aiming: do NOT
+                // stop the old clip and do NOT clear tasks - PLAY_ENTITY_SCRIPTED_ANIM the new clip directly over the
+                // old one so the engine blends between the two poses (the old stop+clear made the arms drop first,
+                // which looked like a jump with no middle pose).
+                const bool switchOverOld = g_holdAnimActive && g_cfg.holdAnimDict == kBoatDict;
                 g_cfg.holdAnimDict = kBoatDict;
                 g_cfg.holdAnimClip = clip;
                 {
-                    char kl[360];
+                    char kl[400];
                     std::snprintf(kl, sizeof(kl),
-                        "SelfCarWash: aim clip -> %s (vlevel=%+d hdir=%+d camPitch=%.1f rel=%+.1f neutral=%.1f step=%.1f smoothPitch=%.1f stickX=%d)",
-                        clip.c_str(), vlevel, hdir, pitchDeg, rel, g_cfg.aimPitchNeutralDeg, step, smoothPitch, stickX);
+                        "SelfCarWash: aim clip -> %s (vlevel=%+d hdir=%+d %s camPitch=%.1f rel=%+.1f neutral=%.1f step=%.1f hyst=%.1f smoothPitch=%.1f stickX=%d)",
+                        clip.c_str(), vlevel, hdir, switchOverOld ? "blend-over-old" : "first-pose",
+                        pitchDeg, rel, g_cfg.aimPitchNeutralDeg, step, hyst, smoothPitch, stickX);
                     logLine(kl);
                 }
-                PlayHoldAnim(ped, "aim-pose");
+                PlayHoldAnim(ped, switchOverOld ? "aim-blend" : "aim-pose", !switchOverOld);
             } else {
                 MonitorHoldAnim(ped, now);
             }
