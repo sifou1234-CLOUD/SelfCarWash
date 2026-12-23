@@ -144,6 +144,8 @@ static float g_quadClean[4] = { 25.0f, 25.0f, 25.0f, 25.0f };
 static int g_sprayQuad = -1;         // section the aim point is on while spraying (-1 not spraying)
 static int g_loggedSprayQuad = -1;
 static float g_startDirtLevel = 1.0f; // real dirt (0..1) the car had when the wash started (never add dirt above this)
+static float g_startMud = 0.0f;       // real mud level (0..1) at wash start, scaled down with the dirt level
+static float g_startInteriorDirt = 0.0f; // real interior dirt (0..1) at wash start, scaled down with the dirt level
 static bool g_finalCleanDone = false; // final deep-clean level (_RESET_ALL_VEHICLE_DIRT) applied for this wash
 static bool g_spotlessAnnounced = false;
 static bool g_sprayLogged = false;
@@ -1805,6 +1807,12 @@ static void GiveWandToPed(Entity ped, Entity trunkVeh) {
         g_sprayQuad = -1;
         g_loggedSprayQuad = -1;
         g_startDirtLevel = curDirt;
+        g_startMud = vh::invoke<float>(0x0A701377E82B5CF3ull, trunkVeh);            // VEHICLE::_GET_MUD_LEVEL
+        if (!std::isfinite(g_startMud) || g_startMud < 0.0f) g_startMud = 0.0f;
+        if (g_startMud > 1.0f) g_startMud = 1.0f;
+        g_startInteriorDirt = vh::invoke<float>(0x5F025CB9FDEB6D7Dull, trunkVeh);   // VEHICLE::_GET_INTERIOR_DIRT_LEVEL
+        if (!std::isfinite(g_startInteriorDirt) || g_startInteriorDirt < 0.0f) g_startInteriorDirt = 0.0f;
+        if (g_startInteriorDirt > 1.0f) g_startInteriorDirt = 1.0f;
         g_finalCleanDone = false;
         g_spotlessAnnounced = g_dirtLevel <= 0.05f;
         g_sprayLogged = false;
@@ -2822,6 +2830,16 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
             for (int q = 0; q < 4; ++q) if (g_quadClean[q] >= 24.95f) ++doneSections;
             float stageLevel = 1.0f - 0.25f * (float)doneSections;
             if (g_startDirtLevel > 0.0f && stageLevel > g_startDirtLevel) stageLevel = g_startDirtLevel;
+            // Mud / interior dirt are separate channels on the car: scale them down with the same overall remaining
+            // dirt fraction as the wash progresses (they used to stay full until the final deep clean, which made
+            // muddy cars look dirty through every level).
+            {
+                float remain = g_dirtLevel * 0.01f;
+                if (remain < 0.0f) remain = 0.0f;
+                if (remain > 1.0f) remain = 1.0f;
+                if (g_startMud > 0.0001f) vh::invoke<void>(0x9B34CD75B2EA1B68ull, washVeh, g_startMud * remain);
+                if (g_startInteriorDirt > 0.0001f) vh::invoke<void>(0x5575CDEB38C8B5A0ull, washVeh, g_startInteriorDirt * remain);
+            }
             if (g_cfg.sectionDirtMode == 1) {
                 // EXPERIMENTAL visual per-section dirt: global dirt 0, then localized dirt splashes painted on the
                 // sections that are not finished yet (re-painted when a section completes).
