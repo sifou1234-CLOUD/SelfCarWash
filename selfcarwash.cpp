@@ -1324,9 +1324,7 @@ static void EnsureSprayPtfx(Entity ped, Entity wand, const char* tag) {
             const Vector3 sprayPos = ComputeWandTipWorld(ped, wand, ppos);
             const Vector3 aimRot = AimDirToPtfxRot(ComputeAimDirFrom(sprayPos));
             vh::invoke<void>(kSetPtfxLoopedOffsetsId, g_ptfxHandle, sprayPos, aimRot);
-            // face the way the camera looks so the wand/hand and the jet line up
-            const Vector3 cr = CAM::GET_GAMEPLAY_CAM_ROT(2);
-            if (FiniteVec(cr)) ENTITY::SET_ENTITY_HEADING(ped, cr.z);  // this build: cam yaw and heading are both radians
+            // (no heading force here: the stance heading is applied only while standing still, walking stays free)
             LogWandGeomDiag(ped, wand, sprayPos, aimRot);
         }
         return;
@@ -2616,6 +2614,13 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
     bool spraying = false;
     if (ltAim && rtSpray && dist <= g_cfg.sprayDistance) spraying = true;
 
+    // Walking freedom: the "face the camera" stance heading is applied ONLY while standing still. While the left
+    // stick / WASD actually moves, the ped turns and walks normally in any direction (left/back included) instead
+    // of being pinned facing the camera.
+    const bool movingByPad = havePad && (std::abs((int)pad.thumbLX) > 8000 || std::abs((int)pad.thumbLY) > 8000);
+    const bool movingByKey = focus && (KeyDown('W') || KeyDown('A') || KeyDown('S') || KeyDown('D'));
+    const bool playerMoving = movingByPad || movingByKey;
+
     // B = aim up, X = aim down (while LT aim or spray is held). Their normal game jobs are not blocked by this build.
     if (ltAim || spraying) {
         if (havePad) {
@@ -2626,7 +2631,7 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
         }
         // Weapon-aim style: while LT / RMB is held the character turns to face the camera yaw every frame, so the
         // camera always stays behind the character (over-the-shoulder aim view) and the centre crosshair is the aim.
-        if (EntityUsable(ped)) {
+        if (!playerMoving && EntityUsable(ped)) {
             const Vector3 crH = CAM::GET_GAMEPLAY_CAM_ROT(2);
             if (FiniteVec(crH)) ENTITY::SET_ENTITY_HEADING(ped, crH.z);
         }
@@ -2654,7 +2659,7 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
             const Vector3 crA = CAM::GET_GAMEPLAY_CAM_ROT(2);
             const float pitchDeg = FiniteVec(crA) ? crA.x * 57.2957795f + g_aimPitchOffset : 0.0f;
             float yawDeg = 0.0f;
-            if (FiniteVec(crA) && EntityUsable(ped)) {
+            if (FiniteVec(crA) && EntityUsable(ped) && !playerMoving) {
                 float dy = crA.z - ENTITY::GET_ENTITY_HEADING(ped);
                 while (dy > 3.14159265f) dy -= 6.2831853f;
                 while (dy < -3.14159265f) dy += 6.2831853f;
