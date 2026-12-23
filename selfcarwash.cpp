@@ -121,6 +121,8 @@ struct Config {
     float aimBlendSec = 0.40f;          // cross-fade time (seconds) when switching aim pose clips
     int aimSwitchCooldownMs = 200;      // minimum time between pose clip switches so blends are not cut off
     int aimPoseManual = 1;              // 1 = pose is fixed and chosen with D-pad/arrow keys while aiming; 0 = auto from target elevation
+    int aimGunMode = 1;                 // 1 = real game weapon-aim pose drives the arms continuously (no scripted pose clips); 0 = clip poses
+    uint32_t aimWeaponHash = 0;         // gun-aim weapon: 0 = keep the player's own equipped weapon (hidden), nonzero = force this hash
 };
 static Config g_cfg;
 
@@ -394,6 +396,9 @@ static void EnsureIniTemplate() {
         "; AimElevHysteresisDeg = extra elevation (deg) beyond a band boundary before stepping to the next level (default 2).\r\n"
         "; AimBlendSec = cross-fade time (seconds) when the pose switches to another clip (default 0.40).\r\n"
         "; AimSwitchCooldownMs = minimum milliseconds between pose clip switches so a blend is never cut off (default 200).\r\n"
+        "; AimGunMode = 1 (default): real gun-aim mechanism - the equipped weapon is hidden and the game's own weapon\r\n"
+        ";   aim pose drives the arms continuously with the camera (the wand follows the right hand). 0 = old clip poses.\r\n"
+        "; AimWeaponHash = 0: use the player's currently equipped weapon (hidden) for the aim pose; or a weapon hash.\r\n"
         "; AimPoseManual = 1: the aim pose stays fixed where you put it; while aiming (LT/RMB) press B / X (or Arrow\r\n"
         ";   Up/Down, PageUp/PageDown) to step the vertical pose down/down-idle/middle/up-idle/up and LB / RB (or\r\n"
         ";   D-pad Left/Right, Arrow Left/Right) to toggle the left/right 90/45 pose. Camera and water remain free aim.\r\n"
@@ -462,6 +467,8 @@ static void EnsureIniTemplate() {
         "AimBlendSec=0.40\r\n"
         "AimSwitchCooldownMs=200\r\n"
         "AimPoseManual=1\r\n"
+        "AimGunMode=1\r\n"
+        "AimWeaponHash=0\r\n"
         "AimClipIdle=aim_idle_jason\r\n"
         "AimClipIdleUp=aim_idle_up_0_jason\r\n"
         "AimClipIdleDown=aim_idle_down_0_jason\r\n"
@@ -602,6 +609,8 @@ static void LoadConfig() {
     g_cfg.aimBlendSec = ReadIniFloat(L"AimBlendSec", 0.40f, 0.05f, 2.0f);
     g_cfg.aimSwitchCooldownMs = ReadIniInt(L"AimSwitchCooldownMs", 200, 0, 2000);
     g_cfg.aimPoseManual = ReadIniInt(L"AimPoseManual", 1, 0, 1);
+    g_cfg.aimGunMode = ReadIniInt(L"AimGunMode", 1, 0, 1);
+    g_cfg.aimWeaponHash = ReadIniU32(L"AimWeaponHash", 0);
     g_cfg.wandOffX = ReadIniFloat(L"WandOffsetX", 0.120f, -2.0f, 2.0f);
     g_cfg.wandOffY = ReadIniFloat(L"WandOffsetY", 0.000f, -2.0f, 2.0f);
     g_cfg.wandOffZ = ReadIniFloat(L"WandOffsetZ", -0.080f, -2.0f, 2.0f);
@@ -1519,11 +1528,31 @@ static void StopAimScene(Entity ped) {
 // (_HIDE_PED_WEAPONS), so only the wand shows and the game's own weapon aim pose drives the arms. Firing stays disabled.
 static const uint32_t kMissionWasherWeapon = 0x5595784Fu;
 static uint32_t g_prevWeaponHash = 0;
+static uint32_t g_aimWeaponUsed = 0;
 
 static void EquipMissionWeapon(Entity ped) {
     if (!EntityUsable(ped)) return;
     alignas(16) uint32_t cur = 0;
     if (WEAPON::GET_CURRENT_PED_WEAPON(ped, reinterpret_cast<Any>(&cur), 0, TRUE) != FALSE) g_prevWeaponHash = cur;
+    g_aimWeaponUsed = 0;
+    if (g_cfg.aimGunMode) {
+        // Gun aim mode: let the game's own weapon-aim system drive the arms continuously (same mechanism the player
+        // uses when aiming a real gun). The weapon model is hidden so only our wand prop is visible in the right hand.
+        // Weapon = AimWeaponHash if set, else the player's currently equipped weapon, else the best owned weapon,
+        // else the mission pressure-washer weapon.
+        uint32_t use = g_cfg.aimWeaponHash;
+        if (use == 0 && g_prevWeaponHash != 0) use = g_prevWeaponHash;
+        if (use == 0) use = (uint32_t)WEAPON::GET_BEST_PED_WEAPON(ped, TRUE, TRUE);
+        if (use == 0) use = kMissionWasherWeapon;
+        g_aimWeaponUsed = use;
+        if (use != g_prevWeaponHash) WEAPON::SET_CURRENT_PED_WEAPON(ped, (Hash)use, TRUE, 0, FALSE, FALSE, 4);
+        WEAPON::_HIDE_PED_WEAPONS(ped, 2, TRUE);
+        char l[300];
+        std::snprintf(l, sizeof(l), "SelfCarWash: gun-aim mode: weapon 0x%08X used for the arm aim pose, model hidden (player's weapon 0x%08X, configured 0x%08X)",
+                      (unsigned)use, (unsigned)g_prevWeaponHash, (unsigned)g_cfg.aimWeaponHash);
+        logLine(l);
+        return;
+    }
     WEAPON::SET_CURRENT_PED_WEAPON(ped, kMissionWasherWeapon, TRUE, 0, FALSE, FALSE, 4);
     WEAPON::_HIDE_PED_WEAPONS(ped, 2, TRUE);
     char l[220];
@@ -1535,10 +1564,12 @@ static void RestoreMissionWeapon(Entity ped) {
     if (!EntityUsable(ped)) return;
     WEAPON::_HIDE_PED_WEAPONS(ped, 2, FALSE);
     if (g_prevWeaponHash != 0) WEAPON::SET_CURRENT_PED_WEAPON(ped, g_prevWeaponHash, TRUE, 0, FALSE, FALSE, 4);
-    char l[200];
-    std::snprintf(l, sizeof(l), "SelfCarWash: mission weapon removed, previous weapon 0x%08X restored", (unsigned)g_prevWeaponHash);
+    char l[220];
+    std::snprintf(l, sizeof(l), "SelfCarWash: aim weapon removed (used 0x%08X), player's weapon 0x%08X restored",
+                  (unsigned)g_aimWeaponUsed, (unsigned)g_prevWeaponHash);
     logLine(l);
     g_prevWeaponHash = 0;
+    g_aimWeaponUsed = 0;
 }
 
 static void PutAwayWand(const char* reason) {
@@ -2509,13 +2540,15 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
     // centre crosshair while LT is held.
     if (ltAim != g_aimActive) {
         g_aimActive = ltAim;
-        logLine(ltAim ? "SelfCarWash: aim ON (LT / RMB) - crosshair shown, camera free"
-                      : "SelfCarWash: aim OFF (LT / RMB)");
+        logLine(ltAim ? (g_cfg.aimGunMode
+                    ? "SelfCarWash: aim ON (LT / RMB) - gun-aim mode: game weapon aim drives the arms, scripted pose clips off"
+                    : "SelfCarWash: aim ON (LT / RMB) - crosshair shown, camera free, clip poses on")
+                  : "SelfCarWash: aim OFF (LT / RMB)");
     }
     // AimSimulate=1: while LT is held let the game's own aiming state pose the arms for the equipped (hidden) washer
     // weapon, instead of the fixed hold clip + IK + manual wand tilt. The camera stays free (we do not use forced aim).
     const int playerIdx = PLAYER::GET_PLAYER_INDEX();
-    if (g_cfg.aimSimulate) {
+    if (g_cfg.aimSimulate && !g_cfg.aimGunMode) {
         if (ltAim && !g_simAimingActive) {
             PLAYER::SET_PLAYER_SIMULATE_AIMING(playerIdx, TRUE);
             g_simAimingActive = true;
@@ -2558,7 +2591,7 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
     // ---- incremental aim-movement combining (step 2 of 12) -------------------------------------------------------
     // Step 1: aim_idle_jason. Step 2 (relax_idle_jason) removed per request; now adding aim_up_0_jason:
     // camera pitch above +15 deg -> aim_up_0_jason, otherwise aim_idle_jason. More clips added one by one.
-    if (g_cfg.useHoldAnim && !g_simAimingActive) {
+    if (g_cfg.useHoldAnim && !g_cfg.aimGunMode && !g_simAimingActive) {
         static float smoothElev = 0.0f;
         static bool wasAimHold = false;
         static ULONGLONG lastPoseSwitch = 0;
@@ -2738,7 +2771,7 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
         drawRect(cx - 0.0026f, cy - 0.013f, 0.0052f, 0.026f, 0x000000C0u);
         drawRect(cx - 0.011f, cy - 0.0013f, 0.022f, 0.0026f, 0xFFFFFFFFu);
         drawRect(cx - 0.0013f, cy - 0.011f, 0.0026f, 0.022f, 0xFFFFFFFFu);
-        if (g_cfg.aimPoseManual)
+        if (g_cfg.aimPoseManual && !g_cfg.aimGunMode)
             drawText("Aim pose: B / X (or Arrows Up-Down) = level,  LB / RB (or Arrows Left-Right) = side", 0.5f, 0.952f, 0.014f, 0xFFFFFFC0u, 1);
     }
 }
