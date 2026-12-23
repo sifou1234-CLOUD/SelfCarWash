@@ -253,6 +253,15 @@ static bool IsRegisteredOwnedVehicle(Entity veh) {
     return VEHICLE::IS_VEHICLE_STOLEN(veh) == FALSE;
 }
 
+// Real current vehicle dirt (0 = clean .. 1 = fully dirty; the native exists in the 1.0.2.1 table even though it has
+// no wrapper in this SDK's natives.h). Starting from the real value stops a clean car from snapping dirty on spray.
+static float ReadVehicleDirtLevel(Entity veh) {
+    if (!EntityUsable(veh)) return 0.0f;
+    const float d = vh::invoke<float>(0x08DEC77710F86AAAull, veh);   // VEHICLE::GET_VEHICLE_DIRT_LEVEL
+    if (!std::isfinite(d) || d < 0.0f) return 0.0f;
+    return d > 1.0f ? 1.0f : d;
+}
+
 static void SetStatus(const char* text, bool err) {
     g_status = text ? text : "";
     g_statusErr = err;
@@ -1702,14 +1711,18 @@ static void GiveWandToPed(Entity ped, Entity trunkVeh) {
     PED::SET_PED_CAN_ARM_IK(ped, TRUE);
     EquipMissionWeapon(ped);
     g_aimPitchOffset = 0.0f;
-    g_dirtLevel = 100.0f;
-    g_spotlessAnnounced = false;
-    g_sprayLogged = false;
     {
-        char l[340];
+        // Start from the car's CURRENT dirt level (was forced to 100%, which made a clean car snap dirty on the
+        // first spray). GET_VEHICLE_DIRT_LEVEL is 0 clean .. 1 dirty; the tracked percent follows it.
+        const float curDirt = ReadVehicleDirtLevel(trunkVeh);
+        g_dirtLevel = curDirt * 100.0f;
+        g_spotlessAnnounced = g_dirtLevel <= 0.05f;
+        g_sprayLogged = false;
+        char l[420];
         std::snprintf(l, sizeof(l),
-            "SelfCarWash: wand equipped prop=%s (0x%016llX) bone=%d boneTag=0x%08X trunkVeh=0x%016llX trunkOpen=%d; ready to wash (dirt=100%%)",
-            WandModelName(usedKey), (unsigned long long)usedKey, bone, (unsigned)usedBoneTag, (unsigned long long)trunkVeh.a, g_trunkOpen ? 1 : 0);
+            "SelfCarWash: wand equipped prop=%s (0x%016llX) bone=%d boneTag=0x%08X trunkVeh=0x%016llX trunkOpen=%d; ready to wash (currentDirt=%.3f -> %.0f%%)",
+            WandModelName(usedKey), (unsigned long long)usedKey, bone, (unsigned)usedBoneTag, (unsigned long long)trunkVeh.a, g_trunkOpen ? 1 : 0,
+            curDirt, g_dirtLevel);
         logLine(l);
     }
     showNotification("SelfCarWash: Pressure Washer ready - hold LT / RMB to aim, RT / Left Click to spray. Y / Triangle puts it away.");
