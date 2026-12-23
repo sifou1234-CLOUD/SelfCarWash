@@ -146,6 +146,7 @@ static int g_loggedSprayQuad = -1;
 static float g_startDirtLevel = 1.0f; // real dirt (0..1) the car had when the wash started (never add dirt above this)
 static float g_startMud = 0.0f;       // real mud level (0..1) at wash start, scaled down with the dirt level
 static float g_startInteriorDirt = 0.0f; // real interior dirt (0..1) at wash start, scaled down with the dirt level
+static int g_lastResetSection = 0;     // last finished-section count that had its mud/decal layer cleared
 static bool g_finalCleanDone = false; // final deep-clean level (_RESET_ALL_VEHICLE_DIRT) applied for this wash
 static bool g_spotlessAnnounced = false;
 static bool g_sprayLogged = false;
@@ -1815,6 +1816,7 @@ static void GiveWandToPed(Entity ped, Entity trunkVeh) {
         if (!std::isfinite(g_startInteriorDirt) || g_startInteriorDirt < 0.0f) g_startInteriorDirt = 0.0f;
         if (g_startInteriorDirt > 1.0f) g_startInteriorDirt = 1.0f;
         g_finalCleanDone = false;
+        g_lastResetSection = 0;
         g_spotlessAnnounced = g_dirtLevel <= 0.05f;
         g_sprayLogged = false;
         char l[420];
@@ -2871,7 +2873,29 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
                     }
                 }
             } else {
-                VEHICLE::SET_VEHICLE_DIRT_LEVEL(washVeh, stageLevel);
+                // Mud / localized dirt / decals only went away at the very end before. Now, EVERY time a 25% section
+                // finishes, reset the mud + interior + decal layers (full dirt reset) and re-apply the current dirt
+                // level over the remaining dirtiness, so mud disappears step by step with the levels.
+                if (doneSections > g_lastResetSection) {
+                    g_lastResetSection = doneSections;
+                    char rl[220];
+                    std::snprintf(rl, sizeof(rl), "SelfCarWash: section finished (%d/4) -> clearing mud/decal layer, re-applying dirt level %.2f",
+                                  doneSections, stageLevel);
+                    logLine(rl);
+                    if (doneSections < 4) {
+                        vh::invoke<void>(0x64F3F1110638A77Eull, washVeh);   // VEHICLE::_RESET_ALL_VEHICLE_DIRT (mud + interior + localized dirt + decals)
+                        vh::invoke<void>(0x9B34CD75B2EA1B68ull, washVeh, 0.0f);
+                        vh::invoke<void>(0x5575CDEB38C8B5A0ull, washVeh, 0.0f);
+                        VEHICLE::SET_VEHICLE_DIRT_LEVEL(washVeh, stageLevel);
+                        GRAPHICS::WASH_DECALS_FROM_VEHICLE(washVeh, 100.0f);
+                        const Vector3 wc = ENTITY::GET_ENTITY_COORDS(washVeh, FALSE);
+                        GRAPHICS::WASH_DECALS_IN_RANGE(wc, 6.0f, 1.0f);
+                    } else {
+                        VEHICLE::SET_VEHICLE_DIRT_LEVEL(washVeh, 0.0f);
+                    }
+                } else {
+                    VEHICLE::SET_VEHICLE_DIRT_LEVEL(washVeh, stageLevel);
+                }
             }
             if (doneSections >= 4) {
                 GRAPHICS::WASH_DECALS_FROM_VEHICLE(washVeh, 100.0f);
