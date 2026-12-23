@@ -134,6 +134,11 @@ static bool g_trunkOpen = false;
 static Entity g_trunkWasher{};                 // prop_am_ped_... placed behind the trunk
 static bool g_carryMachineActive = false;      // whole machine picked up in front of the ped (move/place mode)
 static uint64_t g_trunkWasherModel = 0;
+static Entity g_cableObj{};                    // int_grg_13_gfa_tw4_04c_cable.zdr prop replacing the drawn hose line
+static uint64_t g_cableModelUsed = 0;
+static const uint64_t kCableModelKey = 0x3D80BE252BE802F7ull; // int_grg_13_gfa_tw4_04c_cable (levels.rpf/3fb002e4a9e3cd13.rpf/...zdr)
+static void RemoveCableProp();
+static void EnsureCableProp(Entity machine, Entity wand);
 static const uint64_t kTrunkWasherModelKey = 0x2F30DF7852041464ull;  // prop_am_pressurewasher_electric_01a (64-bit key from OpenSix)
 static bool g_holdingWand = false;
 static float g_dirtLevel = 100.0f;  // tracked vehicle dirt level 100 (dirty) -> 0 (clean)
@@ -1509,6 +1514,7 @@ static void PutAwayWand(const char* reason) {
     if (!g_holdingWand && !g_wandObj.valid() && !g_trunkOpen) return;
     g_holdingWand = false;
     DeleteWandObject();
+    RemoveCableProp();
     if (g_holdAnimDictHash != 0) {
         char dl[260];
         std::snprintf(dl, sizeof(dl), "SelfCarWash: cleanup: releasing anim dict %s(0x%08X)",
@@ -1923,6 +1929,61 @@ static void DrawCableOverlay(Entity machine, Entity wand) {
         if (!(sx >= -0.1f && sx <= 1.1f && sy >= -0.1f && sy <= 1.1f)) { havePrev = false; continue; }
         if (havePrev) drawLine(prevX, prevY, sx, sy, 0.0045f, 0x0E1216FFu);
         prevX = sx; prevY = sy; havePrev = true;
+    }
+}
+
+// Real cable prop: int_grg_13_gfa_tw4_04c_cable.zdr (levels.rpf/3fb002e4a9e3cd13.rpf) replaces the screen-space
+// hose line. Spawned once beside the ground washer machine and kept there while the wand is out (no collision, no
+// physics). Model key = murmur64 name hash of the zdr entry: 0x3D80BE252BE802F7.
+static void RemoveCableProp() {
+    if (EntityUsable(g_cableObj)) {
+        Object o = g_cableObj;
+        g_cableObj = Object{};
+        Any ptr = reinterpret_cast<Any>(&o);
+        ENTITY::DELETE_ENTITY(ptr);
+        if (g_cableModelUsed != 0) { vh::invoke<void>(0xD742B065B5269106ull, g_cableModelUsed); g_cableModelUsed = 0; }
+        logLine("SelfCarWash: cable prop removed");
+    } else if (g_cableModelUsed != 0) {
+        vh::invoke<void>(0xD742B065B5269106ull, g_cableModelUsed);
+        g_cableModelUsed = 0;
+    }
+}
+
+static void EnsureCableProp(Entity machine, Entity wand) {
+    (void)wand;
+    if (!EntityUsable(machine)) return;
+    const Vector3 mp = ENTITY::GET_ENTITY_COORDS(machine, TRUE);
+    if (!FiniteVec(mp)) return;
+    if (!EntityUsable(g_cableObj)) {
+        const uint64_t key = kCableModelKey;
+        vh::invoke<void>(0x9DB903CF05D701C5ull, key, (BOOL)TRUE);   // REQUEST_MODEL
+        const ULONGLONG t0 = GetTickCount64();
+        while (GetTickCount64() - t0 < 1500 && vh::invoke<BOOL>(0x622A2E49ED7C4747ull, key) == FALSE) WAIT(10);
+        const bool loaded = vh::invoke<BOOL>(0x622A2E49ED7C4747ull, key) != FALSE;
+        const Vector3 pos = MakeVec(mp.x + 0.35f, mp.y, mp.z + 0.02f);
+        Object o{};
+        const bool ok = loaded && spawnObject(key, pos, &o) != FALSE && o.valid() && ENTITY::DOES_ENTITY_EXIST(o) != FALSE;
+        char l[360];
+        std::snprintf(l, sizeof(l),
+            "SelfCarWash: cable prop int_grg_13_gfa_tw4_04c_cable (0x%016llX) modelLoaded=%d spawned=%d pos=(%.2f, %.2f, %.2f)",
+            (unsigned long long)key, loaded ? 1 : 0, ok ? 1 : 0, pos.x, pos.y, pos.z);
+        logLine(l);
+        if (!ok) {
+            if (loaded) vh::invoke<void>(0xD742B065B5269106ull, key);
+            return;
+        }
+        ENTITY::SET_ENTITY_HEADING(o, ENTITY::GET_ENTITY_HEADING(machine));
+        ENTITY::SET_ENTITY_COLLISION(o, FALSE, FALSE, FALSE);
+        ENTITY::SET_ENTITY_DYNAMIC(o, FALSE);
+        ENTITY::SET_ENTITY_HAS_GRAVITY(o, FALSE);
+        g_cableObj = o;
+        g_cableModelUsed = key;
+    } else {
+        // follow the machine when it is carried / swapped (keep 0.35 m beside it)
+        const float h = ENTITY::GET_ENTITY_HEADING(machine);
+        const float ox = std::cos(h) * 0.35f, oy = std::sin(h) * 0.35f;
+        ENTITY::SET_ENTITY_COORDS(g_cableObj, MakeVec(mp.x + ox, mp.y + oy, mp.z + 0.02f), FALSE, FALSE, FALSE, TRUE, 0.0f);
+        ENTITY::SET_ENTITY_HEADING(g_cableObj, h);
     }
 }
 
@@ -2651,7 +2712,7 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
         if (g_ptfxHandle != 0) StopSprayPtfx();
     }
 
-    if (g_holdingWand && EntityUsable(g_trunkWasher)) DrawCableOverlay(g_trunkWasher, g_wandObj);
+    if (g_holdingWand && EntityUsable(g_trunkWasher)) EnsureCableProp(g_trunkWasher, g_wandObj);
     const float cleanliness = 100.0f - g_dirtLevel;
     DrawCleanlinessHud(cleanliness, spraying, g_dirtLevel <= 0.05f);
     if (ltAim) {
