@@ -114,6 +114,8 @@ struct Config {
     float aimPitchNeutralDeg = -27.0f;  // camera pitch (deg) treated as level / middle aim
     float aimPitchStepDeg = 6.0f;       // pitch width (deg) of each band around neutral: 5 levels fit inside ~28 deg of camera travel
     float aimPitchHysteresisDeg = 2.0f; // extra pitch beyond a band boundary needed to step to the next level
+    float aimBlendSec = 0.40f;          // cross-fade time (seconds) when switching aim pose clips
+    int aimSwitchCooldownMs = 200;      // minimum time between pose clip switches so blends are not cut off
 };
 static Config g_cfg;
 
@@ -384,6 +386,8 @@ static void EnsureIniTemplate() {
         "; AimPitchNeutralDeg = camera pitch (deg) treated as level / middle aim (default -27).\r\n"
         "; AimPitchStepDeg = pitch width (deg) of each band around neutral (default 6; 5 levels fit inside ~28 deg of camera travel).\r\n"
         "; AimPitchHysteresisDeg = extra pitch (deg) beyond a band boundary before stepping to the next level (default 2).\r\n"
+        "; AimBlendSec = cross-fade time (seconds) when the pose switches to another clip (default 0.40).\r\n"
+        "; AimSwitchCooldownMs = minimum milliseconds between pose clip switches so a blend is never cut off (default 200).\r\n"
         ";   Pose switches play the new clip directly over the old one (no stop/clear) so the arms blend between poses;\r\n"
         ";   the next level is taken one step at a time, so up/down runs through the middle clips in order.\r\n"
         "; AimClipIdle=aim_idle_jason\r\n"
@@ -445,6 +449,8 @@ static void EnsureIniTemplate() {
         "AimPitchNeutralDeg=-27.0\r\n"
         "AimPitchStepDeg=6.0\r\n"
         "AimPitchHysteresisDeg=2.0\r\n"
+        "AimBlendSec=0.40\r\n"
+        "AimSwitchCooldownMs=200\r\n"
         "AimClipIdle=aim_idle_jason\r\n"
         "AimClipIdleUp=aim_idle_up_0_jason\r\n"
         "AimClipIdleDown=aim_idle_down_0_jason\r\n"
@@ -582,6 +588,8 @@ static void LoadConfig() {
     g_cfg.aimPitchNeutralDeg = ReadIniFloat(L"AimPitchNeutralDeg", -27.0f, -90.0f, 90.0f);
     g_cfg.aimPitchStepDeg = ReadIniFloat(L"AimPitchStepDeg", 6.0f, 1.0f, 45.0f);
     g_cfg.aimPitchHysteresisDeg = ReadIniFloat(L"AimPitchHysteresisDeg", 2.0f, 0.0f, 15.0f);
+    g_cfg.aimBlendSec = ReadIniFloat(L"AimBlendSec", 0.40f, 0.05f, 2.0f);
+    g_cfg.aimSwitchCooldownMs = ReadIniInt(L"AimSwitchCooldownMs", 200, 0, 2000);
     g_cfg.wandOffX = ReadIniFloat(L"WandOffsetX", 0.120f, -2.0f, 2.0f);
     g_cfg.wandOffY = ReadIniFloat(L"WandOffsetY", 0.000f, -2.0f, 2.0f);
     g_cfg.wandOffZ = ReadIniFloat(L"WandOffsetZ", -0.080f, -2.0f, 2.0f);
@@ -845,13 +853,17 @@ static bool PlayHoldAnim(Entity ped, const char* why, bool clearTasksFirst) {
     auto put = [&](int at, const void* v, size_t n) { std::memcpy(blk + 8 + at, v, n); };
     const uint32_t ids[2] = { (uint32_t)d, (uint32_t)c };
     const float one = 1.0f, minusOne = -1.0f;
+    // ScriptedAnimParams layout (verified): +0x10 start phase, +0x14 playback rate, +0x18 weight, +0x20 blend-in (s),
+    // +0x24 blend-out (s), +0x28 duration, +0x38 anim flags (1 loop | 16 upper body | 32 secondary), +0x40 secondary
+    // flags, +0x48 IK flags, +0x50 blend-in override (-1 = use blend-in).
     // First pose of an aim session: clear tasks so the hold clip takes over from locomotion/idle, short blend in.
     // Pose SWITCH while aiming (clearTasksFirst=false): do NOT stop the old clip and do NOT CLEAR_PED_TASKS - just
-    // start the new clip on top of the old one so the engine blends from the current pose into the new one (stopping +
-    // clearing first made the arms drop and pop to the next pose, which looked like a jump with no middle).
-    const float blend = clearTasksFirst ? 0.125f : 0.25f;
+    // start the new clip on top of the old one with a longer cross-fade (AimBlendSec) so the arms glide from the old
+    // pose to the new one (stopping + clearing first made the arms drop and pop, which looked like a jump).
+    const float blend = clearTasksFirst ? 0.125f : g_cfg.aimBlendSec;
     const int32_t forever = -1;
-    // Loop word 1 is the proven value that actually shows the pose; CLEAR_PED_TASKS first lets the clip take over.
+    // Anim flags stay at the proven value (loop word 1 + secondary flags 1): the upper-body bits from the INI keys
+    // were tried earlier and the pose only showed reliably with 1, so they are logged but not applied.
     const uint64_t loopWord = 1ull;
     const uint64_t flags[3] = { loopWord, 1ull, 0x8000ull };
     put(0, ids, sizeof(ids));
@@ -2506,6 +2518,7 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
     if (g_cfg.useHoldAnim && !g_simAimingActive) {
         static float smoothPitch = 0.0f;
         static bool wasAimHold = false;
+        static ULONGLONG lastPoseSwitch = 0;
         if (ltAim || spraying) {
             g_holdAnimPreview = false;
             const Vector3 crA = CAM::GET_GAMEPLAY_CAM_ROT(2);
@@ -2562,24 +2575,30 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
             else if (hdir < 0) clipP = &g_cfg.aimClipLeft;
             else if (hdir > 0) clipP = &g_cfg.aimClipRight;
             const std::string& clip = *clipP;
-            if (!g_holdAnimActive || g_cfg.holdAnimClip != clip || g_cfg.holdAnimDict != kBoatDict) {
+            const bool needSwitch = !g_holdAnimActive || g_cfg.holdAnimClip != clip || g_cfg.holdAnimDict != kBoatDict;
+            // Cooldown between pose switches: the engine needs the cross-fade time to play out; if the stick crosses
+            // two boundaries quickly, wait for the cooldown so the next clip does not interrupt the blend midway.
+            // The target is kept in vlevel/hdir and applied as soon as the cooldown expires (one level per switch).
+            const bool cooldownDone = !g_holdAnimActive || (now - lastPoseSwitch >= (ULONGLONG)g_cfg.aimSwitchCooldownMs);
+            if (needSwitch && cooldownDone) {
                 // First pose: clear ped tasks so the hold clip takes over. Switching pose while already aiming: do NOT
                 // stop the old clip and do NOT clear tasks - PLAY_ENTITY_SCRIPTED_ANIM the new clip directly over the
-                // old one so the engine blends between the two poses (the old stop+clear made the arms drop first,
-                // which looked like a jump with no middle pose).
+                // old one so the engine blends between the two poses.
                 const bool switchOverOld = g_holdAnimActive && g_cfg.holdAnimDict == kBoatDict;
                 g_cfg.holdAnimDict = kBoatDict;
                 g_cfg.holdAnimClip = clip;
+                lastPoseSwitch = now;
                 {
-                    char kl[400];
+                    char kl[420];
                     std::snprintf(kl, sizeof(kl),
-                        "SelfCarWash: aim clip -> %s (vlevel=%+d hdir=%+d %s camPitch=%.1f rel=%+.1f neutral=%.1f step=%.1f hyst=%.1f smoothPitch=%.1f stickX=%d)",
+                        "SelfCarWash: aim clip -> %s (vlevel=%+d hdir=%+d %s blend=%.2fs camPitch=%.1f rel=%+.1f neutral=%.1f step=%.1f hyst=%.1f smoothPitch=%.1f stickX=%d)",
                         clip.c_str(), vlevel, hdir, switchOverOld ? "blend-over-old" : "first-pose",
+                        switchOverOld ? g_cfg.aimBlendSec : 0.125f,
                         pitchDeg, rel, g_cfg.aimPitchNeutralDeg, step, hyst, smoothPitch, stickX);
                     logLine(kl);
                 }
                 PlayHoldAnim(ped, switchOverOld ? "aim-blend" : "aim-pose", !switchOverOld);
-            } else {
+            } else if (!needSwitch) {
                 MonitorHoldAnim(ped, now);
             }
         } else {
