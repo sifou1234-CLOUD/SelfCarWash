@@ -120,6 +120,7 @@ struct Config {
     float aimElevHysteresisDeg = 2.0f; // extra elevation beyond a band boundary needed to step to the next level
     float aimBlendSec = 0.40f;          // cross-fade time (seconds) when switching aim pose clips
     int aimSwitchCooldownMs = 200;      // minimum time between pose clip switches so blends are not cut off
+    int aimPoseManual = 1;              // 1 = pose is fixed and chosen with D-pad/arrow keys while aiming; 0 = auto from target elevation
 };
 static Config g_cfg;
 
@@ -393,6 +394,10 @@ static void EnsureIniTemplate() {
         "; AimElevHysteresisDeg = extra elevation (deg) beyond a band boundary before stepping to the next level (default 2).\r\n"
         "; AimBlendSec = cross-fade time (seconds) when the pose switches to another clip (default 0.40).\r\n"
         "; AimSwitchCooldownMs = minimum milliseconds between pose clip switches so a blend is never cut off (default 200).\r\n"
+        "; AimPoseManual = 1: the aim pose stays fixed where you put it; while aiming (LT/RMB) press D-pad Up/Down\r\n"
+        ";   (or Arrow Up/Down) to step the vertical pose (down, idle_down, middle, idle_up, up) and D-pad Left/Right\r\n"
+        ";   (or Arrow Left/Right) to toggle the left/right 90/45 pose. Camera and water remain free aim. 0 = auto pose\r\n"
+        ";   from the target elevation bands below.\r\n"
         ";   Pose switches play the new clip directly over the old one (no stop/clear) so the arms blend between poses;\r\n"
         ";   the next level is taken one step at a time, so up/down runs through the middle clips in order.\r\n"
         "; AimClipIdle=aim_idle_jason\r\n"
@@ -456,6 +461,7 @@ static void EnsureIniTemplate() {
         "AimElevHysteresisDeg=2.0\r\n"
         "AimBlendSec=0.40\r\n"
         "AimSwitchCooldownMs=200\r\n"
+        "AimPoseManual=1\r\n"
         "AimClipIdle=aim_idle_jason\r\n"
         "AimClipIdleUp=aim_idle_up_0_jason\r\n"
         "AimClipIdleDown=aim_idle_down_0_jason\r\n"
@@ -595,6 +601,7 @@ static void LoadConfig() {
     g_cfg.aimElevHysteresisDeg = ReadIniFloat(L"AimElevHysteresisDeg", 2.0f, 0.0f, 15.0f);
     g_cfg.aimBlendSec = ReadIniFloat(L"AimBlendSec", 0.40f, 0.05f, 2.0f);
     g_cfg.aimSwitchCooldownMs = ReadIniInt(L"AimSwitchCooldownMs", 200, 0, 2000);
+    g_cfg.aimPoseManual = ReadIniInt(L"AimPoseManual", 1, 0, 1);
     g_cfg.wandOffX = ReadIniFloat(L"WandOffsetX", 0.120f, -2.0f, 2.0f);
     g_cfg.wandOffY = ReadIniFloat(L"WandOffsetY", 0.000f, -2.0f, 2.0f);
     g_cfg.wandOffZ = ReadIniFloat(L"WandOffsetZ", -0.080f, -2.0f, 2.0f);
@@ -2596,11 +2603,26 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
                 if (FiniteVec(aimPoint) && FiniteVec(chest) && hd > 0.05f)
                     elevDeg = std::atan2(dz, hd) * 57.2957795f + g_aimPitchOffset;
             }
-            // vlevel / hdir persist for the whole aim hold: they only move ONE level at a time and only when rel clears
-            // the boundary by the hysteresis gap, so the pose never flickers on a limit and steps run down/up in order.
+            // vlevel / hdir = the chosen aim pose. Default (AimPoseManual=1): the pose is FIXED where you put it and
+            // only changes when you press D-pad Up/Down (vertical: -2..+2) or D-pad Left/Right (side toggle), or the
+            // Arrow keys on keyboard. The camera and the water aim stay free - moving the camera over the car no
+            // longer switches poses by itself, so the middle pose can be held as long as you want.
+            // AimPoseManual=0: automatic selection from the target elevation bands below (old behaviour).
             static int vlevel = 0;
             static int hdir = 0;
-            if (!wasAimHold) {
+            static bool prevDpadUp = false, prevDpadDown = false, prevDpadLeft = false, prevDpadRight = false;
+            if (g_cfg.aimPoseManual) {
+                const bool pUp = (havePad && (pad.buttons & XINPUT_GAMEPAD_DPAD_UP) != 0) || (focus && KeyDown(VK_UP));
+                const bool pDown = (havePad && (pad.buttons & XINPUT_GAMEPAD_DPAD_DOWN) != 0) || (focus && KeyDown(VK_DOWN));
+                const bool pLeft = (havePad && (pad.buttons & XINPUT_GAMEPAD_DPAD_LEFT) != 0) || (focus && KeyDown(VK_LEFT));
+                const bool pRight = (havePad && (pad.buttons & XINPUT_GAMEPAD_DPAD_RIGHT) != 0) || (focus && KeyDown(VK_RIGHT));
+                if (pUp && !prevDpadUp) { if (vlevel < 2) vlevel += 1; }
+                if (pDown && !prevDpadDown) { if (vlevel > -2) vlevel -= 1; }
+                if (pLeft && !prevDpadLeft) { hdir = (hdir == -1) ? 0 : -1; }
+                if (pRight && !prevDpadRight) { hdir = (hdir == 1) ? 0 : 1; }
+                prevDpadUp = pUp; prevDpadDown = pDown; prevDpadLeft = pLeft; prevDpadRight = pRight;
+                if (!wasAimHold) { wasAimHold = true; smoothElev = elevDeg; }
+            } else if (!wasAimHold) {
                 wasAimHold = true;
                 smoothElev = elevDeg;
                 hdir = 0;
@@ -2609,18 +2631,20 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
             }
             smoothElev += (elevDeg - smoothElev) * 0.12f;
             const float rel = smoothElev - g_cfg.aimElevNeutralDeg;
-            const float upB[5] = { -2.0f * step, -step, step, 2.0f * step, 1e9f };    // boundary above level -2..+2
-            const float downB[5] = { -1e9f, -2.0f * step, -step, step, 2.0f * step }; // boundary below level -2..+2
-            const int vi = vlevel + 2;
-            if (vlevel < 2 && rel > upB[vi] + hyst) vlevel += 1;
-            else if (vlevel > -2 && rel < downB[vi] - hyst) vlevel -= 1;
-            // horizontal hint with its own hysteresis: enter at |stickX| > 11000 / |yaw| > 28 deg, release below 6000 / 14 deg
-            const bool strongR = yawDeg > 28.0f || stickX > 11000;
-            const bool strongL = yawDeg < -28.0f || stickX < -11000;
-            if (strongR) hdir = 1;
-            else if (strongL) hdir = -1;
-            else if (hdir > 0 && yawDeg < 14.0f && stickX < 6000) hdir = 0;
-            else if (hdir < 0 && yawDeg > -14.0f && stickX > -6000) hdir = 0;
+            if (!g_cfg.aimPoseManual) {
+                const float upB[5] = { -2.0f * step, -step, step, 2.0f * step, 1e9f };    // boundary above level -2..+2
+                const float downB[5] = { -1e9f, -2.0f * step, -step, step, 2.0f * step }; // boundary below level -2..+2
+                const int vi = vlevel + 2;
+                if (vlevel < 2 && rel > upB[vi] + hyst) vlevel += 1;
+                else if (vlevel > -2 && rel < downB[vi] - hyst) vlevel -= 1;
+                // horizontal hint with its own hysteresis: enter at |stickX| > 11000 / |yaw| > 28 deg, release below 6000 / 14 deg
+                const bool strongR = yawDeg > 28.0f || stickX > 11000;
+                const bool strongL = yawDeg < -28.0f || stickX < -11000;
+                if (strongR) hdir = 1;
+                else if (strongL) hdir = -1;
+                else if (hdir > 0 && yawDeg < 14.0f && stickX < 6000) hdir = 0;
+                else if (hdir < 0 && yawDeg > -14.0f && stickX > -6000) hdir = 0;
+            }
             const std::string* clipP = &g_cfg.aimClipIdle;
             if (vlevel == 2) clipP = hdir < 0 ? &g_cfg.aimClipUpLeft : (hdir > 0 ? &g_cfg.aimClipUpRight : &g_cfg.aimClipUp);
             else if (vlevel == 1) clipP = hdir < 0 ? &g_cfg.aimClipIdleUpLeft : (hdir > 0 ? &g_cfg.aimClipIdleUpRight : &g_cfg.aimClipIdleUp);
@@ -2643,10 +2667,11 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
                 g_cfg.holdAnimClip = clip;
                 lastPoseSwitch = now;
                 {
-                    char kl[460];
+                    char kl[480];
                     std::snprintf(kl, sizeof(kl),
-                        "SelfCarWash: aim clip -> %s (vlevel=%+d hdir=%+d %s blend=%.2fs elev=%.1f rel=%+.1f neutral=%.1f step=%.1f hyst=%.1f smoothElev=%.1f camPitch=%.1f target=(%.2f, %.2f, %.2f) stickX=%d)",
-                        clip.c_str(), vlevel, hdir, switchOverOld ? "blend-over-old" : "first-pose",
+                        "SelfCarWash: aim clip -> %s (vlevel=%+d hdir=%+d %s %s blend=%.2fs elev=%.1f rel=%+.1f neutral=%.1f step=%.1f hyst=%.1f smoothElev=%.1f camPitch=%.1f target=(%.2f, %.2f, %.2f) stickX=%d)",
+                        clip.c_str(), vlevel, hdir, g_cfg.aimPoseManual ? "manual" : "auto",
+                        switchOverOld ? "blend-over-old" : "first-pose",
                         switchOverOld ? g_cfg.aimBlendSec : 0.125f,
                         elevDeg, rel, g_cfg.aimElevNeutralDeg, step, hyst, smoothElev, pitchDeg,
                         aimPoint.x, aimPoint.y, aimPoint.z, stickX);
@@ -2711,6 +2736,8 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
         drawRect(cx - 0.0026f, cy - 0.013f, 0.0052f, 0.026f, 0x000000C0u);
         drawRect(cx - 0.011f, cy - 0.0013f, 0.022f, 0.0026f, 0xFFFFFFFFu);
         drawRect(cx - 0.0013f, cy - 0.011f, 0.0026f, 0.022f, 0xFFFFFFFFu);
+        if (g_cfg.aimPoseManual)
+            drawText("Aim pose: D-pad / Arrows  Up-Down = level,  Left-Right = side", 0.5f, 0.952f, 0.014f, 0xFFFFFFC0u, 1);
     }
 }
 
