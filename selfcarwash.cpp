@@ -112,8 +112,8 @@ struct Config {
     std::string aimClipIdleDownLeft = "aim_idle_down_left_45_jason";
     std::string aimClipIdleDownRight = "aim_idle_down_right_45_jason";
     float aimPitchNeutralDeg = -27.0f;  // camera pitch (deg) treated as level / middle aim
-    float aimPitchStepDeg = 12.0f;      // pitch width (deg) of each band around neutral
-    float aimPitchHysteresisDeg = 4.0f; // extra pitch beyond a band boundary needed to step to the next level
+    float aimPitchStepDeg = 6.0f;       // pitch width (deg) of each band around neutral: 5 levels fit inside ~28 deg of camera travel
+    float aimPitchHysteresisDeg = 2.0f; // extra pitch beyond a band boundary needed to step to the next level
 };
 static Config g_cfg;
 
@@ -382,8 +382,8 @@ static void EnsureIniTemplate() {
         ";   the middle band uses AimClipLeft / AimClipRight (90 degree clips).\r\n"
         ";   F5 while holding the wand cycles all 19 boat-minigame clips so you can preview/tune them live.\r\n"
         "; AimPitchNeutralDeg = camera pitch (deg) treated as level / middle aim (default -27).\r\n"
-        "; AimPitchStepDeg = pitch width (deg) of each band around neutral (default 12).\r\n"
-        "; AimPitchHysteresisDeg = extra pitch (deg) beyond a band boundary before stepping to the next level (default 4).\r\n"
+        "; AimPitchStepDeg = pitch width (deg) of each band around neutral (default 6; 5 levels fit inside ~28 deg of camera travel).\r\n"
+        "; AimPitchHysteresisDeg = extra pitch (deg) beyond a band boundary before stepping to the next level (default 2).\r\n"
         ";   Pose switches play the new clip directly over the old one (no stop/clear) so the arms blend between poses;\r\n"
         ";   the next level is taken one step at a time, so up/down runs through the middle clips in order.\r\n"
         "; AimClipIdle=aim_idle_jason\r\n"
@@ -443,8 +443,8 @@ static void EnsureIniTemplate() {
         "HoldAnimDict=ambient@scenarios@prop@pressurewasher@wall@male_a@average@base\r\n"
         "HoldAnimClip=base\r\n"
         "AimPitchNeutralDeg=-27.0\r\n"
-        "AimPitchStepDeg=12.0\r\n"
-        "AimPitchHysteresisDeg=4.0\r\n"
+        "AimPitchStepDeg=6.0\r\n"
+        "AimPitchHysteresisDeg=2.0\r\n"
         "AimClipIdle=aim_idle_jason\r\n"
         "AimClipIdleUp=aim_idle_up_0_jason\r\n"
         "AimClipIdleDown=aim_idle_down_0_jason\r\n"
@@ -580,8 +580,8 @@ static void LoadConfig() {
     g_cfg.aimClipIdleDownLeft = ReadIniClip(L"AimClipIdleDownLeft", "aim_idle_down_left_45_jason");
     g_cfg.aimClipIdleDownRight = ReadIniClip(L"AimClipIdleDownRight", "aim_idle_down_right_45_jason");
     g_cfg.aimPitchNeutralDeg = ReadIniFloat(L"AimPitchNeutralDeg", -27.0f, -90.0f, 90.0f);
-    g_cfg.aimPitchStepDeg = ReadIniFloat(L"AimPitchStepDeg", 12.0f, 2.0f, 45.0f);
-    g_cfg.aimPitchHysteresisDeg = ReadIniFloat(L"AimPitchHysteresisDeg", 4.0f, 0.0f, 15.0f);
+    g_cfg.aimPitchStepDeg = ReadIniFloat(L"AimPitchStepDeg", 6.0f, 1.0f, 45.0f);
+    g_cfg.aimPitchHysteresisDeg = ReadIniFloat(L"AimPitchHysteresisDeg", 2.0f, 0.0f, 15.0f);
     g_cfg.wandOffX = ReadIniFloat(L"WandOffsetX", 0.120f, -2.0f, 2.0f);
     g_cfg.wandOffY = ReadIniFloat(L"WandOffsetY", 0.000f, -2.0f, 2.0f);
     g_cfg.wandOffZ = ReadIniFloat(L"WandOffsetZ", -0.080f, -2.0f, 2.0f);
@@ -2527,7 +2527,7 @@ static void UpdateHoldingWand(Entity ped, const VhPad& pad, bool havePad, bool f
             // The right-stick X (or camera yaw relative to the body) picks the matching 45-degree diagonal clips;
             // pure left/right (vlevel 0) uses the 90-degree clips.
             const int stickX = havePad ? (int)pad.thumbRX : 0;
-            const float step = g_cfg.aimPitchStepDeg > 0.5f ? g_cfg.aimPitchStepDeg : 12.0f;
+            const float step = g_cfg.aimPitchStepDeg > 0.5f ? g_cfg.aimPitchStepDeg : 6.0f;
             const float hyst = g_cfg.aimPitchHysteresisDeg;
             // vlevel / hdir persist for the whole aim hold: they only move ONE level at a time and only when rel clears
             // the boundary by the hysteresis gap, so the pose never flickers on a limit and steps run down/up in order.
